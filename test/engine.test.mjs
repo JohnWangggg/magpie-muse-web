@@ -644,6 +644,33 @@ describe("engine against a fake muse.ai in a real browser", { skip: executable ?
     assert.notEqual(muse.accounts.get(good).home?.targetId, before)
   })
 
+  test("a zh-TW send button is clicked instead of an unrelated button whose text mentions sending", async () => {
+    const page = muse.accounts.get(good).home.page
+    await page.js(`(function(){
+      window.__decoyClicked = 0;
+      const decoy = document.createElement('button');
+      decoy.id = 'decoy-sending';
+      decoy.textContent = 'Card title\\nAsked for confirmation before sending';
+      decoy.onclick = () => { window.__decoyClicked++; };
+      document.body.insertBefore(decoy, document.body.firstChild);
+      const send = document.querySelector('#c button');
+      send.setAttribute('aria-label', '傳送');
+      send.textContent = '';
+    })()`)
+    try {
+      const res = await call("/v1/chat/completions", { session: "zh-tw-1", body: { messages: [{ role: "user", content: "REPLY:繁體發送成功" }] } })
+      assert.equal(res.status, 200)
+      assert.equal(await sse(res), "繁體發送成功")
+      assert.equal(await page.js("window.__decoyClicked"), 0)
+    } finally {
+      await page.js(`(function(){
+        document.getElementById('decoy-sending')?.remove();
+        const send = document.querySelector('#c button');
+        if (send) { send.setAttribute('aria-label', 'Send'); send.textContent = 'Send'; }
+      })()`).catch(() => {})
+    }
+  })
+
   test("keep-alive renews the session over HTTP and confirms the VM is running", async () => {
     const wakes = fake.state.wakeCalls
     const { vmState } = await muse.keepAlive(store.get(good))

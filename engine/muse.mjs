@@ -217,11 +217,11 @@ export function usageCard(meters, now = Date.now()) {
   return { plan, windows }
 }
 
-// The page's own words for a VM it is not connected to, in English and in its zh_CN strings.
-const CONNECTING = /Connecting\.\.\.|正在连接/
-const STUCK = /Still sending|仍在发送中|Connecting\.\.\.|正在连接/
+// The page's own words for a VM it is not connected to, in English and both Chinese scripts.
+const CONNECTING = /Connecting\.\.\.|正在连接|正在連線/
+const STUCK = /Still sending|仍在发送中|仍在傳送中|Connecting\.\.\.|正在连接|正在連線/
 // The page refused the message itself before any answer appeared.
-const PROMPT_TOO_LONG = /(?:too long|message is too long|prompt is too long|exceeds? .{0,20}(?:limit|length)|maximum context|上下文.{0,10}(?:过长|太长|上限)|消息.{0,10}(?:过长|太长)|内容.{0,10}过长)/i
+const PROMPT_TOO_LONG = /(?:too long|message is too long|prompt is too long|exceeds? .{0,20}(?:limit|length)|maximum context|上下文.{0,10}(?:过长|過長|太长|太長|上限)|(?:消息|訊息).{0,10}(?:过长|過長|太长|太長)|(?:内容|內容).{0,10}(?:过长|過長))/i
 
 const READY_JS = `(function(){
   if (document.readyState !== 'complete') return 'loading';
@@ -315,24 +315,37 @@ const SETTER_JS = (text) => `(function(t){var ta=document.querySelector('textare
 const SEND_BUTTON_JS = `(function(){
   var ta=document.querySelector('textarea');
   if(!ta) return 'no-ta';
-  var scope=ta.closest('form') || ta.closest('[data-testid*="composer"]') || ta.closest('[class*="composer"]') || ta.parentElement || document;
-  function label(x){return ((x.getAttribute('aria-label')||'')+' '+(x.getAttribute('data-testid')||'')+' '+(x.innerText||'')).trim();}
+  var sendLabel=/^(?:发送|發送|傳送|send)(?:\\s*(?:消息|訊息|message))?$/i;
+  function isSend(x){
+    var a=(x.getAttribute('aria-label')||'').trim();
+    var id=(x.getAttribute('data-testid')||'').trim();
+    var t=(x.innerText||'').trim();
+    if(/stop|停止|取消|cancel/i.test(a+' '+id+' '+t)) return false;
+    if(sendLabel.test(a)) return true;
+    if(/(?:^|[-_])send(?:$|[-_])/i.test(id)) return true;
+    return t.length<=16 && sendLabel.test(t);
+  }
   function pick(root){
     return [].slice.call(root.querySelectorAll('button,[role=button]'))
       .filter(function(x){return x.offsetParent!==null;})
-      .find(function(x){return /发送|send/i.test(label(x)) && !/stop|停止|取消|cancel/i.test(label(x));});
+      .find(isSend);
   }
-  var b=pick(scope);
-  if(!b && scope!==document){
+  var b=null;
+  var scope=ta.closest('form') || ta.closest('[data-testid*="composer"]') || ta.closest('[class*="composer"]');
+  if(scope) b=pick(scope);
+  for(var el=ta.parentElement, d=0; !b && el && el!==document.body && d<6; el=el.parentElement, d++){
+    b=pick(el);
+  }
+  if(!b){
     // Some Muse builds render the send control in a sibling portal, not the composer's subtree.
     // Fall back to the page, but never to the sidebar's navigation buttons.
     b=[].slice.call(document.querySelectorAll('button,[role=button]'))
       .filter(function(x){return x.offsetParent!==null && !x.closest('nav,aside,[role=navigation]');})
-      .find(function(x){return /发送|send/i.test(label(x)) && !/stop|停止|取消|cancel/i.test(label(x));});
+      .find(isSend);
   }
   if(!b)return 'no-button'; if(b.disabled)return 'disabled'; b.click(); return 'clicked';})()`
 
-const SIGNED_OUT = /log in|sign in|create an account|登录|use another account/
+const SIGNED_OUT = /log in|sign in|create an account|登录|登入|use another account/
 
 // The page's own text outside the conversation's bubbles: what muse.ai says, not the model.
 const NOTICE_JS = `(function(){
@@ -342,8 +355,8 @@ const NOTICE_JS = `(function(){
   });
   return t.slice(-1500);
 })()`
-// muse.ai's own wording ("已用完使用额度" is its zh_CN string) and muse2api's list.
-const QUOTA_SPENT = /已用完使用额度|额度不足|积分不足|达到上限|out of credits|usage limit|reached your (?:weekly )?limit|token limit/i
+// muse.ai's own wording ("已用完使用额度" / "已用完使用額度") and muse2api's list.
+const QUOTA_SPENT = /已用完使用[额額]度|[额額]度不足|[积積]分不足|[达達]到上限|out of credits|usage limit|reached your (?:weekly )?limit|token limit/i
 const ZERO_WIDTH = /[\u200b-\u200d\u2060\ufeff]/g
 // a line that is so far only a list marker, heading mark or fence: the page may restyle it away
 const UNSETTLED_TAIL = /(^|\n)[ \t]*(?:[-*+>#]+|\d+[.)]|`{1,3})?[ \t]*$/
