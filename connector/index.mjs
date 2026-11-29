@@ -29,7 +29,7 @@ function checkedOrigin(origin) {
     throw new Error(`引擎地址不是有效的 URL：${origin}`)
   }
   const host = url.hostname.replace(/^\[|\]$/g, "")
-  const local = host === "localhost" || host === "::1" || /^127\./.test(host)
+  const local = host === "localhost" || host === "::1" || /^127(\.\d{1,3}){3}$/.test(host)
   if (!local && url.protocol !== "https:") {
     throw new Error(`引擎地址必须是本机回环（127.0.0.1 / localhost），或者用 https://；不向 ${origin} 明文发送 engine key 和账号句柄`)
   }

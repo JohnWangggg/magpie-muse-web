@@ -59,8 +59,14 @@ test("both sign-in methods are offered, without a browser of its own", async () 
 })
 
 test("an engine off this machine has to be https", async () => {
-  const clear = await boot("http://10.0.0.7:18611")
-  await assert.rejects(clear.config({}), /本机回环/)
+  for (const distant of ["http://10.0.0.7:18611", "http://127.attacker.example:18611", "http://127.0.0.1.nip.io:18611"]) {
+    const clear = await boot(distant)
+    await assert.rejects(clear.config({}), /本机回环/)
+  }
+  const near = await boot("http://127.0.0.1:18611")
+  const plain = {}
+  await near.config(plain)
+  assert.equal(plain.provider["muse-web"].api, "http://127.0.0.1:18611/v1")
   const secure = await boot("https://engine.example")
   const cfg = {}
   await secure.config(cfg)
