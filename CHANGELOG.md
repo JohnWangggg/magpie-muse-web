@@ -1,5 +1,10 @@
 # 更新记录
 
+## 0.7.2 · 2026-11-29
+
+- 安全：回环判断只认 IP 字面量——`127.attacker.example`、`127.0.0.1.nip.io` 这类以 `127.` 开头的域名不再被当成本机，明文 HTTP 下 engine key 和账号句柄不会发出去；`127.0.0.0/8` 的 IP 写法仍受支持。
+- 版本：connector 同步为 `0.1.2`，安装示例里的引擎版本号升到 `0.7.2`。
+
 ## 0.7.1 · 2026-11-29
 
 - 新增：引擎从 npm 装固定版本就能跑——`npm i -g magpie-muse-web@0.7.1` 后执行 `muse-web-engine`（包里的 `engine/main.mjs`），不再需要 `git clone` 后手动 `node engine/main.mjs`。市场里的 connector 版按这个方式安装引擎。
