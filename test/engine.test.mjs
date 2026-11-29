@@ -626,6 +626,24 @@ describe("engine against a fake muse.ai in a real browser", { skip: executable ?
     assert.equal(await sse(ok), "已经达到上限了")
   })
 
+  test("a kept page that times out waiting for a reply is dropped so the next request recovers", async () => {
+    const before = muse.accounts.get(good).home?.targetId
+    const wasFirstTokenMs = muse.firstTokenMs
+    muse.firstTokenMs = 1500
+    try {
+      const stuck = await call("/v1/chat/completions", { session: "dead-1", body: { messages: [{ role: "user", content: "SILENT: hi" }] } })
+      assert.equal(stuck.status, 503)
+      assert.match((await stuck.json()).error.message, /首字响应超时/)
+      assert.equal(muse.accounts.get(good).home, null, "the unresponsive page is closed instead of kept")
+    } finally {
+      muse.firstTokenMs = wasFirstTokenMs
+    }
+    const ok = await call("/v1/chat/completions", { session: "dead-2", body: { messages: [{ role: "user", content: "REPLY:恢复了" }] } })
+    assert.equal(ok.status, 200)
+    assert.equal(await sse(ok), "恢复了")
+    assert.notEqual(muse.accounts.get(good).home?.targetId, before)
+  })
+
   test("keep-alive renews the session over HTTP and confirms the VM is running", async () => {
     const wakes = fake.state.wakeCalls
     const { vmState } = await muse.keepAlive(store.get(good))

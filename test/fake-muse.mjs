@@ -31,7 +31,7 @@ onEnter(document.getElementById('menu'),()=>{
 });
 }
 const m=document.getElementById('m'), ta=document.querySelector('textarea'), c=document.getElementById('c');
-let n=0;
+let n=0, dead=false;
 // Threads as muse.ai's Next.js app has them: the first message of /thread/new gives the thread
 // its own path, and the router moves between threads without loading the page again.
 const threads={};
@@ -53,6 +53,9 @@ async function go(){
   await fetch('/record',{method:'POST',body:t});
   bubble('hatch-user-bubble-bg',t);
   if(/QUOTA:/.test(t)){const d=document.createElement('div');d.textContent='已用完使用额度';m.appendChild(d);button();return}
+  // a page whose VM connection died silently: textarea stays in the DOM, no reply ever comes
+  if(/SILENT:/.test(t)){dead=true;button();return}
+  if(dead){button();return}
   c.innerHTML='<button data-testid="hatch-composer-stop-button" aria-label="Stop">■</button>';
   let reply=/BARETOOL:/.test(t)?'{"name": "shell", "arguments": {"command": "pwd && ls -la"}}':/TOOLCALL:/.test(t)?'好的，我来看一下。\\n<tool_call>{"name": "shell", "arguments": {"command": "ls -la"}}</tool_call>':(t.match(/REPLY:(\\S+)/)||[])[1]||('第'+n+'轮 收到 '+t.length+' 字');
   // The first answer to a required-tool request is prose; the repair turn gets the tool call.

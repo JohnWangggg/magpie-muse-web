@@ -547,8 +547,9 @@ export class Muse {
     a.current = null
     if (!h) return
     h.page.close()
-    const { browser } = await this.start()
-    await browser.send("Target.closeTarget", { targetId: h.targetId }).catch(() => {})
+    if (!this.started) return
+    const { browser } = await this.started.catch(() => ({}))
+    await browser?.send("Target.closeTarget", { targetId: h.targetId }).catch(() => {})
   }
 
   // Drops the account's whole browser context: its cookies, storage and its page.
@@ -877,123 +878,130 @@ export class Muse {
     timing.how = await this.home(account)
     const a = this.accounts.get(account.id)
     const page = a.home.page
-    await page.send("Page.bringToFront").catch(() => {})
-    const { how, continues } = await this.thread(a, page, conversation, continuing)
-    timing.how += `+${how}`
-    const text = continues && prompt.last ? prompt.last : prompt.full
-    timing.sent = text === prompt.full ? "full" : "last"
-    timing.tabMs = Date.now() - t0
-    const base = await this.poll(page)
-    const seenMedia = new Set((base.media || []).map((m) => m.src))
-    const sentHow = await this.send(page, text)
-    if (sentHow === "not-sent") throw new GenerationError("消息没有发出去（输入框还在，发送按钮没有响应）")
-    const sentAt = Date.now()
-    const deadline = sentAt + this.chatTimeoutMs
-    const firstBy = Math.min(deadline, sentAt + this.firstTokenMs)
-    let sent = ""
-    let last = null
-    let changedAt = sentAt
-    let got = false
-    let lastNotice = sentAt
-    let media = []
-    let pendingSince = 0
-    const takeMedia = (polled) => {
-      if (polled.cnt <= base.cnt) return
-      const fresh = (polled.media || []).filter((m) => m.src && !seenMedia.has(m.src))
-      if (fresh.length) media = fresh
-      if (polled.pending) pendingSince ||= Date.now()
-    }
-    // the bubble's whole final text goes in timing.text: what was streamed may carry restyling
-    const flush = () => {
-      timing.text = (last || "").replace(ZERO_WIDTH, "")
-      const next = settle(sent, last || "", true)
-      sent = next.sent
-      return next.delta
-    }
-    const appendMedia = async () => {
-      const extra = await this.replyMedia(page, media)
-      if (extra) last = [last, extra].filter(Boolean).join("\n\n")
-    }
-    while (Date.now() < firstBy) {
-      if (signal?.aborted) return
-      await sleep(60)
-      const polled = await this.poll(page)
-      const { cnt, txt } = polled
-      takeMedia(polled)
-      const textNew = txt && !(cnt <= base.cnt && txt === base.txt)
-      const mediaNew = cnt > base.cnt && (media.length || polled.pending)
-      if (!textNew && !mediaNew) {
-        if (Date.now() - lastNotice > 2000) {
-          lastNotice = Date.now()
-          const notice = String((await page.js(NOTICE_JS).catch(() => "")) || "")
-          if (QUOTA_SPENT.test(notice)) {
-            // the notice may stay on the page; a spent account opens a clean one when it is used again
-            await this.closeHome(a)
-            throw new QuotaError("muse.ai 说这个账号的使用额度用完了")
+    try {
+      await page.send("Page.bringToFront").catch(() => {})
+      const { how, continues } = await this.thread(a, page, conversation, continuing)
+      timing.how += `+${how}`
+      const text = continues && prompt.last ? prompt.last : prompt.full
+      timing.sent = text === prompt.full ? "full" : "last"
+      timing.tabMs = Date.now() - t0
+      const base = await this.poll(page)
+      const seenMedia = new Set((base.media || []).map((m) => m.src))
+      const sentHow = await this.send(page, text)
+      if (sentHow === "not-sent") throw new GenerationError("消息没有发出去（输入框还在，发送按钮没有响应）")
+      const sentAt = Date.now()
+      const deadline = sentAt + this.chatTimeoutMs
+      const firstBy = Math.min(deadline, sentAt + this.firstTokenMs)
+      let sent = ""
+      let last = null
+      let changedAt = sentAt
+      let got = false
+      let lastNotice = sentAt
+      let media = []
+      let pendingSince = 0
+      const takeMedia = (polled) => {
+        if (polled.cnt <= base.cnt) return
+        const fresh = (polled.media || []).filter((m) => m.src && !seenMedia.has(m.src))
+        if (fresh.length) media = fresh
+        if (polled.pending) pendingSince ||= Date.now()
+      }
+      // the bubble's whole final text goes in timing.text: what was streamed may carry restyling
+      const flush = () => {
+        timing.text = (last || "").replace(ZERO_WIDTH, "")
+        const next = settle(sent, last || "", true)
+        sent = next.sent
+        return next.delta
+      }
+      const appendMedia = async () => {
+        const extra = await this.replyMedia(page, media)
+        if (extra) last = [last, extra].filter(Boolean).join("\n\n")
+      }
+      while (Date.now() < firstBy) {
+        if (signal?.aborted) return
+        await sleep(60)
+        const polled = await this.poll(page)
+        const { cnt, txt } = polled
+        takeMedia(polled)
+        const textNew = txt && !(cnt <= base.cnt && txt === base.txt)
+        const mediaNew = cnt > base.cnt && (media.length || polled.pending)
+        if (!textNew && !mediaNew) {
+          if (Date.now() - lastNotice > 2000) {
+            lastNotice = Date.now()
+            const notice = String((await page.js(NOTICE_JS).catch(() => "")) || "")
+            if (QUOTA_SPENT.test(notice)) {
+              // the notice may stay on the page; a spent account opens a clean one when it is used again
+              await this.closeHome(a)
+              throw new QuotaError("muse.ai 说这个账号的使用额度用完了")
+            }
+          }
+          if (Date.now() - sentAt > 14_000) {
+            const tail = String((await page.js("document.body.innerText.slice(-500)").catch(() => "")) || "")
+            if (STUCK.test(tail)) throw new GenerationError("云端 VM 连接超时（页面一直显示正在发送或正在连接）")
+          }
+          continue
+        }
+        if (textNew) {
+          const { delta, sent: next } = settle(sent, txt)
+          if (delta) {
+            sent = next
+            last = txt
+            changedAt = Date.now()
+            got = true
+            timing.firstMs = Date.now() - sentAt
+            await this.remember(a, page, conversation)
+            yield delta
+            break
           }
         }
-        if (Date.now() - sentAt > 14_000) {
-          const tail = String((await page.js("document.body.innerText.slice(-500)").catch(() => "")) || "")
-          if (STUCK.test(tail)) throw new GenerationError("云端 VM 连接超时（页面一直显示正在发送或正在连接）")
-        }
-        continue
-      }
-      if (textNew) {
-        const { delta, sent: next } = settle(sent, txt)
-        if (delta) {
-          sent = next
-          last = txt
-          changedAt = Date.now()
+        if (mediaNew) {
           got = true
-          timing.firstMs = Date.now() - sentAt
-          await this.remember(a, page, conversation)
-          yield delta
+          last = textNew ? txt : (last || "")
+          changedAt = Date.now()
+          timing.firstMs ??= Date.now() - sentAt
           break
         }
       }
-      if (mediaNew) {
-        got = true
-        last = textNew ? txt : (last || "")
-        changedAt = Date.now()
-        timing.firstMs ??= Date.now() - sentAt
-        break
+      if (!got) {
+        const body = String((await page.js("document.body.innerText").catch(() => "")) || "")
+        if (PROMPT_TOO_LONG.test(body)) throw new PromptTooLongError("muse.ai 拒收了这条消息：内容过长")
+        if (/正在预热|warming up/i.test(body)) throw new GenerationError("muse.ai 这个账号的虚拟机还在预热，没有回答")
+        throw new GenerationError("等待助手首字响应超时")
       }
-    }
-    if (!got) {
-      const body = String((await page.js("document.body.innerText").catch(() => "")) || "")
-      if (PROMPT_TOO_LONG.test(body)) throw new PromptTooLongError("muse.ai 拒收了这条消息：内容过长")
-      if (/正在预热|warming up/i.test(body)) throw new GenerationError("muse.ai 这个账号的虚拟机还在预热，没有回答")
-      throw new GenerationError("等待助手首字响应超时")
-    }
-    const quiet = expectTools ? this.quietMs : this.shortQuietMs
-    let wasStop = null
-    while (Date.now() < deadline) {
-      if (signal?.aborted) return
-      await sleep(60)
-      const polled = await this.poll(page)
-      const { txt, stop } = polled
-      takeMedia(polled)
-      // The quiet window starts when the page says generation ended, not at the last text change:
-      // a long silence while Stop is visible must not make the first poll without it final.
-      if (stop !== wasStop) {
-        wasStop = stop
-        if (!stop) changedAt = Date.now()
+      const quiet = expectTools ? this.quietMs : this.shortQuietMs
+      let wasStop = null
+      while (Date.now() < deadline) {
+        if (signal?.aborted) return
+        await sleep(60)
+        const polled = await this.poll(page)
+        const { txt, stop } = polled
+        takeMedia(polled)
+        // The quiet window starts when the page says generation ended, not at the last text change:
+        // a long silence while Stop is visible must not make the first poll without it final.
+        if (stop !== wasStop) {
+          wasStop = stop
+          if (!stop) changedAt = Date.now()
+        }
+        const waitingMedia = polled.cnt > base.cnt && polled.pending && Date.now() - (pendingSince || Date.now()) < 20_000
+        if (txt && txt !== last) {
+          const { delta, sent: next } = settle(sent, txt)
+          sent = next
+          if (delta) yield delta
+          last = txt
+          changedAt = Date.now()
+        } else if (!waitingMedia && (txt || media.length) && Date.now() - changedAt >= (stop ? this.stopQuietMs : quiet)) {
+          await appendMedia()
+          await this.remember(a, page, conversation)
+          const tail = flush()
+          if (tail) yield tail
+          return
+        }
       }
-      const waitingMedia = polled.cnt > base.cnt && polled.pending && Date.now() - (pendingSince || Date.now()) < 20_000
-      if (txt && txt !== last) {
-        const { delta, sent: next } = settle(sent, txt)
-        sent = next
-        if (delta) yield delta
-        last = txt
-        changedAt = Date.now()
-      } else if (!waitingMedia && (txt || media.length) && Date.now() - changedAt >= (stop ? this.stopQuietMs : quiet)) {
-        await appendMedia()
-        await this.remember(a, page, conversation)
-        const tail = flush()
-        if (tail) yield tail
-        return
-      }
+      throw new GenerationError("等待助手回复超时")
+    } catch (err) {
+      // A failed turn can leave the kept page disconnected from its VM while textarea stays in the DOM;
+      // drop it so the next request opens a fresh page. PromptTooLongError means the page itself is healthy.
+      if (!(err instanceof PromptTooLongError)) await this.closeHome(a).catch(() => {})
+      throw err
     }
-    throw new GenerationError("等待助手回复超时")
   }
 }
