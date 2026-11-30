@@ -4,15 +4,15 @@ import http from "node:http"
 
 const ESSENTIAL = ["hatch_sess", "hatch_gw", "hatch_vml", "hatch_native_auth_device"]
 
-const CHAT = `<!doctype html><html><head><meta charset="utf-8"><title>muse</title>
+const chatPage = (state) => `<!doctype html><html><head><meta charset="utf-8"><title>muse</title>
 <style>main{height:400px;overflow-y:auto}</style></head>
 <body><nav style="position:fixed;left:0;top:0;bottom:0;width:56px"><button aria-label="Search">s</button>
 <button id="menu" aria-label="Settings" style="position:absolute;bottom:8px;left:8px">≡</button></nav>
 <div data-hatch-shell-hydration-state="server" style="margin-left:120px"><main id="m"></main>
-<textarea></textarea><span id="c"></span><span id="conn">正在连接…</span></div><div id="pop"></div>
+<textarea></textarea><span id="c"></span><span id="conn">${state.connecting}</span></div><div id="pop"></div>
 <script>
 // Like muse.ai in zh_CN: the page says it is connecting to the VM until it is.
-setTimeout(()=>document.getElementById('conn').remove(),900);
+setTimeout(()=>document.getElementById('conn').remove(),${state.connMs});
 // Settings as muse.ai has it: the rail's bottom button opens a menu, its last item a dialog
 // whose Usage section draws each meter as a labelled progressbar.
 const pop=document.getElementById('pop');
@@ -88,7 +88,7 @@ function cookies(req) {
 }
 
 export async function startFakeMuse({ loginDelayMs = 600 } = {}) {
-  const state = { prompts: [], sessionCalls: 0, wakeCalls: 0, pageLoads: 0, usage: { weekly: 12, extra: 0, reset: "10月15日" }, usageReads: 0 }
+  const state = { prompts: [], sessionCalls: 0, wakeCalls: 0, pageLoads: 0, usage: { weekly: 12, extra: 0, reset: "10月15日" }, usageReads: 0, connecting: "正在连接…", connMs: 900 }
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://x")
     const c = cookies(req)
@@ -122,7 +122,7 @@ export async function startFakeMuse({ loginDelayMs = 600 } = {}) {
       // The chat page sets no hatch_gw or hatch_vml, as muse.ai no longer does (#2, #3).
       const headers = { "content-type": "text/html; charset=utf-8" }
       res.writeHead(200, headers)
-      return res.end(signedIn ? CHAT : SIGNED_OUT)
+      return res.end(signedIn ? chatPage(state) : SIGNED_OUT)
     }
     if (url.pathname === "/") {
       // The "login": the page sets the session cookies a moment after it opens, httpOnly like the real site.

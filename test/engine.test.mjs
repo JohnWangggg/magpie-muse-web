@@ -671,6 +671,23 @@ describe("engine against a fake muse.ai in a real browser", { skip: executable ?
     }
   })
 
+  test("a page still connecting in zh-TW gets a second wait window instead of a load timeout", async () => {
+    const loadMs = muse.loadMs
+    const { connecting, connMs } = fake.state
+    const home = muse.accounts.get(good)?.home
+    if (home) await muse.closeHome(muse.accounts.get(good))
+    Object.assign(fake.state, { connecting: "正在連線…", connMs: 1000 })
+    muse.loadMs = 700
+    try {
+      const res = await call("/v1/chat/completions", { session: "zh-tw-load", body: { messages: [{ role: "user", content: "REPLY:連線完成" }] } })
+      assert.equal(res.status, 200)
+      assert.equal(await sse(res), "連線完成")
+    } finally {
+      muse.loadMs = loadMs
+      Object.assign(fake.state, { connecting, connMs })
+    }
+  })
+
   test("keep-alive renews the session over HTTP and confirms the VM is running", async () => {
     const wakes = fake.state.wakeCalls
     const { vmState } = await muse.keepAlive(store.get(good))

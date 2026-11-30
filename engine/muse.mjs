@@ -220,6 +220,8 @@ export function usageCard(meters, now = Date.now()) {
 // The page's own words for a VM it is not connected to, in English and both Chinese scripts.
 const CONNECTING = /Connecting\.\.\.|正在连接|正在連線/
 const STUCK = /Still sending|仍在发送中|仍在傳送中|Connecting\.\.\.|正在连接|正在連線/
+// The VM is still booting; the page says so in English or either Chinese script.
+const WARMING = /正在预热|正在預熱|warming up/i
 // The page refused the message itself before any answer appeared.
 const PROMPT_TOO_LONG = /(?:too long|message is too long|prompt is too long|exceeds? .{0,20}(?:limit|length)|maximum context|上下文.{0,10}(?:过长|過長|太长|太長|上限)|(?:消息|訊息).{0,10}(?:过长|過長|太长|太長)|(?:内容|內容).{0,10}(?:过长|過長))/i
 
@@ -690,7 +692,7 @@ export class Muse {
     if (await readyBy(this.loadMs)) return { page, targetId, used: false, at: Date.now() }
     const body = String((await page.js("document.body ? document.body.innerText.slice(0,1200) : ''").catch(() => "")) || "")
     // A VM that is still connecting gets one more window; anything else has already failed.
-    if (/connecting\.\.\.|正在连接|正在预热|warming up/i.test(body) && (await readyBy(this.loadMs))) {
+    if ((CONNECTING.test(body) || WARMING.test(body)) && (await readyBy(this.loadMs))) {
       return { page, targetId, used: false, at: Date.now() }
     }
     page.close()
@@ -977,7 +979,7 @@ export class Muse {
       if (!got) {
         const body = String((await page.js("document.body.innerText").catch(() => "")) || "")
         if (PROMPT_TOO_LONG.test(body)) throw new PromptTooLongError("muse.ai 拒收了这条消息：内容过长")
-        if (/正在预热|warming up/i.test(body)) throw new GenerationError("muse.ai 这个账号的虚拟机还在预热，没有回答")
+        if (WARMING.test(body)) throw new GenerationError("muse.ai 这个账号的虚拟机还在预热，没有回答")
         throw new GenerationError("等待助手首字响应超时")
       }
       const quiet = expectTools ? this.quietMs : this.shortQuietMs
