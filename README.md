@@ -96,7 +96,7 @@ magpie provider test muse-web          # 发一条真实的小请求，检查整
 如果引擎要和 Magpie 分开运行（在社区市场装 connector 版，或想自己管理引擎进程），用 [`connector/`](connector/README.md)：
 
 ```sh
-npm i -g magpie-muse-web@0.7.3     # 引擎，固定版本；connector 另装
+npm i -g magpie-muse-web@0.7.4     # 引擎，固定版本；connector 另装
 muse-web-engine                    # 启动引擎，默认监听 127.0.0.1:18611
 magpie plugin add magpie-muse-web-connector
 export MUSE_WEB_ENGINE=http://127.0.0.1:18611
@@ -136,6 +136,8 @@ Magpie 里只存引擎账号 ID，cookie 留在引擎的数据目录里，文件
 
 目录里有 `accounts.json`（账号和 cookie）、`engine.key`（Magpie 访问引擎用的密钥）、
 `engine.log`（请求日志，超过 5 MB 轮转）和浏览器配置。日志不记录对话内容和 cookie。
+macOS 上还有 `apps/`：引擎专用的浏览器副本，用来和日常 Chrome 分开（见排查表），
+用 APFS 克隆，不占额外磁盘；浏览器更新后旧副本会在一个月内自动清掉。
 
 Magpie 在会话到期前 10 分钟自动续期；续不上时额度卡片显示「已过期」，重新登录即可。
 
@@ -236,6 +238,7 @@ muse.ai 没有公开上下文上限。按 128K 声明，是为了让客户端在
 | 登录失败：「已登录，但账号没有回答测试消息」 | 会话拿到了但对话不通，常见于虚拟机还在预热，稍后重新登录 |
 | Agent 说它看不到你的文件，或让你自己运行命令 | 模型这次没按工具格式回答，重试或换种说法；日志里会是 `tools=…→text` |
 | 连不上 muse.ai | 检查网络，或用 `MUSE_WEB_PROXY` 指定代理 |
+| macOS 上点 Chrome 图标没反应，或只弹出 Magpie 的窗口 | 0.7.4 起已修复：引擎改用带独立 bundle ID 的浏览器副本，不再顶替日常 Chrome 的 app 身份。升级后重启 Magpie 即可；`apps/` 里的旧副本会自动清理 |
 
 错误码（响应里的 `error.code`）：
 

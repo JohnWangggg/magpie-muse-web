@@ -1,5 +1,11 @@
 # 更新记录
 
+## 0.7.4 · 2026-12-08
+
+- 修复：macOS 上引擎的无头 Chrome 与日常 Chrome 共用 bundle ID，系统认为 Chrome 已在运行（只是没有窗口），点 Dock 里的图标不再打开浏览器窗口。引擎改从一份私有副本启动——APFS 克隆 + 改 `CFBundleIdentifier` 为 `com.magpie.muse-web.browser` + ad-hoc 重签，约 0.3 秒一次、不额外占盘，之后复用；克隆或签名失败时按原样启动，不影响使用（[#15](https://github.com/JohnWangggg/magpie-muse-web/issues/15)）。
+- 修复：`MUSE_WEB_CHROME` 指向符号链接时也能找到它所在的 `.app`；浏览器更新会生成新副本，旧副本一个月后自动清理。
+- 版本：connector 同步为 `0.1.4`，安装示例里的引擎版本号升到 `0.7.4`。
+
 ## 0.7.3 · 2026-11-30
 
 - 修复：zh-TW 页面文案接入——`正在連線`、`仍在傳送中`、`已用完使用額度`、`訊息…過長`、`登入` 不再漏判；`openTab` 和首字超时里的「正在連線 / 正在預熱」也走同一组常量，zh-TW 页面首次加载不再直接报「页面加载超时」（[#14](https://github.com/JohnWangggg/magpie-muse-web/pull/14)）。
