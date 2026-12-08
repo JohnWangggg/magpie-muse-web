@@ -60,6 +60,7 @@ const store = new Store(path.join(dir, "accounts.json"))
 const muse = new Muse({
   site,
   executable,
+  appCacheDir: path.join(dir, "apps"),
   profileDir: path.join(dir, "browser"),
   headless: mode === "headless",
   hidden: mode === "hidden",
@@ -71,6 +72,7 @@ const muse = new Muse({
 const logins = new Logins({
   site,
   executable,
+  appCacheDir: path.join(dir, "apps"),
   dir: path.join(dir, "login"),
   proxy,
   fetchImpl,

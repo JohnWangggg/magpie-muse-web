@@ -398,6 +398,7 @@ export class Muse {
   constructor({
     site = "https://muse.ai",
     executable,
+    appCacheDir,
     profileDir,
     headless = true,
     hidden = false,
@@ -417,7 +418,7 @@ export class Muse {
     this.onLost = onLost
     this.site = site.replace(/\/+$/, "")
     this.host = new URL(this.site).hostname
-    this.opts = { executable, profileDir, headless, hidden, proxy }
+    this.opts = { executable, appCacheDir, profileDir, headless, hidden, proxy }
     this.fetchImpl = fetchImpl
     this.firstTokenMs = firstTokenMs
     this.chatTimeoutMs = chatTimeoutMs

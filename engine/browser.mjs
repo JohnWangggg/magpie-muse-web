@@ -5,6 +5,7 @@ import { rm } from "node:fs/promises"
 import { createServer } from "node:net"
 import path from "node:path"
 import { CDP, httpJSON } from "./cdp.mjs"
+import { isolateApp } from "./macos-app.mjs"
 
 export function browserCandidates(platform = process.platform, env = process.env) {
   if (platform === "darwin") {
@@ -160,8 +161,12 @@ function startFailure({ code, signal, stderr }) {
   return new Error(`browser exited during start (${status})${detail ? `: ${detail}` : ""}`)
 }
 
-export async function launchBrowser({ executable, profileDir, temporary = false, headless = true, hidden = false, proxy = "", url, port, waitMs = 30_000 }) {
+export async function launchBrowser({ executable, profileDir, appCacheDir, temporary = false, headless = true, hidden = false, proxy = "", url, port, waitMs = 30_000 }) {
   if (!executable) throw new Error("没找到 Chrome、Edge 或 Chromium；装一个，或用 MUSE_WEB_CHROME 指定路径")
+  // macOS: run from a private bundle, so the engine's window-less Chrome does not take over the
+  // Dock icon: the returned path starts the clone and keeps this one alone.
+  const app = isolateApp(executable, appCacheDir)
+  executable = app || executable
   mkdirSync(profileDir, { recursive: true })
   port ??= await freePort()
   // Cookies are restored from the account store. A fresh profile also isolates us
