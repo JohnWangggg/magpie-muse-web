@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { launchBrowser } from "../engine/browser.mjs"
@@ -103,6 +103,31 @@ test("macOS refuses to start an unisolated app bundle", { skip: process.platform
   await assert.rejects(
     launchBrowser({
       executable,
+      profileDir: path.join(root, "browser"),
+      appCacheDir: path.join(root, "apps"),
+      waitMs: 1000,
+    }),
+    /没能为浏览器创建独立副本/,
+  )
+  assert.equal(existsSync(path.join(root, "browser")), false)
+
+  rmSync(root, { recursive: true, force: true })
+})
+
+test("macOS refuses to start an unisolated app bundle reached through a symlink", { skip: process.platform !== "darwin" }, async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), "muse-app-test-"))
+  const app = path.join(root, "Test.app")
+  mkdirSync(path.join(app, "Contents", "MacOS"), { recursive: true })
+  writeFileSync(path.join(app, "Contents", "Info.plist"), "not a plist")
+  const executable = path.join(app, "Contents", "MacOS", "Test")
+  writeFileSync(executable, "bin")
+  // MUSE_WEB_CHROME may name a symlink; the guard must still see the bundle behind it.
+  const link = path.join(root, "chrome-link")
+  symlinkSync(executable, link)
+
+  await assert.rejects(
+    launchBrowser({
+      executable: link,
       profileDir: path.join(root, "browser"),
       appCacheDir: path.join(root, "apps"),
       waitMs: 1000,

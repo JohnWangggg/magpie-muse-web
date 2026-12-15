@@ -26,6 +26,17 @@ export function appBundle(executable) {
   return bundle.endsWith(".app") ? bundle : null
 }
 
+// Like appBundle, but follows a symlinked executable: MUSE_WEB_CHROME may name one, and the
+// launcher's refusal to fall back must see the bundle behind it too.
+export function realAppBundle(executable) {
+  const file = String(executable || "")
+  try {
+    return appBundle(realpathSync(file)) || appBundle(file)
+  } catch {
+    return appBundle(file)
+  }
+}
+
 function stamp(file) {
   try {
     const { mtimeMs, size } = statSync(file)

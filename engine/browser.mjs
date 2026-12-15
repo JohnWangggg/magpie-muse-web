@@ -5,7 +5,7 @@ import { rm } from "node:fs/promises"
 import { createServer } from "node:net"
 import path from "node:path"
 import { CDP, httpJSON } from "./cdp.mjs"
-import { appBundle, isolateApp } from "./macos-app.mjs"
+import { isolateApp, realAppBundle } from "./macos-app.mjs"
 
 export function browserCandidates(platform = process.platform, env = process.env) {
   if (platform === "darwin") {
@@ -168,7 +168,7 @@ export async function launchBrowser({ executable, profileDir, appCacheDir, tempo
   const app = isolateApp(executable, appCacheDir)
   // Never fall back to the real Chrome bundle on macOS: a window-less process with
   // com.google.Chrome makes every later click on the daily Chrome a no-op.
-  if (!app && appCacheDir && process.platform === "darwin" && appBundle(executable)) {
+  if (!app && appCacheDir && process.platform === "darwin" && realAppBundle(executable)) {
     throw new Error("macOS 上没能为浏览器创建独立副本；为避免占用日常 Chrome 的身份，这次不启动浏览器。请检查 Chrome 的扩展属性、签名权限或磁盘空间后重试")
   }
   executable = app || executable
