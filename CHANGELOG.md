@@ -1,5 +1,11 @@
 # 更新记录
 
+## 0.7.5 · 2026-12-15
+
+- 修复：macOS 上克隆 Chrome 时带过来的扩展属性（`com.apple.FinderInfo`、`com.apple.macl`、`com.apple.provenance`）会让 `codesign` 报 `resource fork, Finder information, or similar detritus not allowed`，私有副本创建失败并悄悄回退到原 Chrome，点图标没窗口的问题再次出现。克隆后、签名前先执行 `xattr -cr` 清掉这些属性（[#17](https://github.com/JohnWangggg/magpie-muse-web/pull/17)）。
+- 修复：macOS 上创建副本失败时不再回退到原浏览器——带 `com.google.Chrome` 的无头进程会占住日常 Chrome 的 app 身份；改为直接报错并说明检查方向。`MUSE_WEB_CHROME` 指向符号链接时同样生效。
+- 版本：connector 同步为 `0.1.5`，安装示例里的引擎版本号升到 `0.7.5`。
+
 ## 0.7.4 · 2026-12-08
 
 - 修复：macOS 上引擎的无头 Chrome 与日常 Chrome 共用 bundle ID，系统认为 Chrome 已在运行（只是没有窗口），点 Dock 里的图标不再打开浏览器窗口。引擎改从一份私有副本启动——APFS 克隆 + 改 `CFBundleIdentifier` 为 `com.magpie.muse-web.browser` + ad-hoc 重签，约 0.3 秒一次、不额外占盘，之后复用；克隆或签名失败时按原样启动，不影响使用（[#15](https://github.com/JohnWangggg/magpie-muse-web/issues/15)）。
