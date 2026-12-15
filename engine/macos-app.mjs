@@ -26,6 +26,17 @@ export function appBundle(executable) {
   return bundle.endsWith(".app") ? bundle : null
 }
 
+// Like appBundle, but follows a symlinked executable: MUSE_WEB_CHROME may name one, and the
+// launcher's refusal to fall back must see the bundle behind it too.
+export function realAppBundle(executable) {
+  const file = String(executable || "")
+  try {
+    return appBundle(realpathSync(file)) || appBundle(file)
+  } catch {
+    return appBundle(file)
+  }
+}
+
 function stamp(file) {
   try {
     const { mtimeMs, size } = statSync(file)
@@ -82,6 +93,11 @@ export function isolateApp(
     rmSync(staging, { recursive: true, force: true })
     // -c clones on APFS; without it a 1.5 GB Chrome would be copied in full every time.
     run("/bin/cp", ["-cR", app, staging])
+    // APFS copies Finder/ACL metadata (and with it com.apple.provenance) onto the
+    // clone. codesign refuses those attributes with "resource fork, Finder
+    // information, or similar detritus not allowed", which used to make us fall
+    // back to the original bundle and take over the daily Chrome's app identity.
+    run("/usr/bin/xattr", ["-cr", staging])
     run("/usr/bin/plutil", ["-replace", "CFBundleIdentifier", "-string", PRIVATE_BUNDLE_ID, path.join(staging, "Contents", "Info.plist")])
     // Changing Info.plist breaks the original seal, so the copy is signed again in place.
     run("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", PRIVATE_BUNDLE_ID, staging])
