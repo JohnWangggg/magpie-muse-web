@@ -11,7 +11,7 @@ import { Logins, noDesktop } from "../engine/login.mjs"
 import { ESSENTIAL, expiryMs, labelOf, mediaMarkdown, Muse, parseSetCookies, redact, renewSession, resetDate, settingsItem, settle, usageCard } from "../engine/muse.mjs"
 import { parseToolCalls, toolChoiceRequired, toolsPrompt } from "../engine/tools.mjs"
 import { VERSION } from "../engine/version.mjs"
-import { parseScutil, parseWinProxy, resolveProxy } from "../engine/net.mjs"
+import { parseScutil, parseWinProxy, resolveProxy, withLoopbackNoProxy } from "../engine/net.mjs"
 import { parentAlive, watchParent } from "../engine/parent.mjs"
 import { dataDir, engineKey } from "../engine/paths.mjs"
 import { buildPrompt } from "../engine/prompt.mjs"
@@ -203,6 +203,53 @@ describe("pure parts", () => {
     assert.equal(parseWinProxy("0x1", "http=h:1;https=h:2"), "http://h:2")
     assert.equal(parseWinProxy("0x1", "socks=h:3/"), "socks5://h:3")
     assert.equal(parseWinProxy("0x0", "127.0.0.1:7890"), "")
+    const cleanEnv = withLoopbackNoProxy({})
+    assert.equal(cleanEnv.NO_PROXY, "127.0.0.1,localhost,::1")
+    assert.equal(cleanEnv.no_proxy, "127.0.0.1,localhost,::1")
+    const mergedEnv = withLoopbackNoProxy({ NO_PROXY: ".internal, LOCALHOST", no_proxy: "127.0.0.1,10.0.0.0/8" })
+    assert.equal(mergedEnv.NO_PROXY, ".internal,LOCALHOST,127.0.0.1,10.0.0.0/8,::1")
+    assert.equal(mergedEnv.no_proxy, mergedEnv.NO_PROXY)
+  })
+
+  test("withLoopbackNoProxy keeps loopback fetch off HTTP_PROXY under NODE_USE_ENV_PROXY=1", async () => {
+    const http = await import("node:http")
+    const { execFile } = await import("node:child_process")
+    const { promisify } = await import("node:util")
+    const execFileAsync = promisify(execFile)
+    const proxy = http.createServer((_req, res) => {
+      res.writeHead(502, { "content-type": "text/plain" })
+      res.end("socks connect failure")
+    })
+    const target = http.createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify({ ok: true }))
+    })
+    await new Promise((r) => proxy.listen(0, "127.0.0.1", r))
+    await new Promise((r) => target.listen(0, "127.0.0.1", r))
+    try {
+      const proxyUrl = `http://127.0.0.1:${proxy.address().port}`
+      const targetUrl = `http://127.0.0.1:${target.address().port}/json/version`
+      const baseEnv = { ...process.env }
+      delete baseEnv.NO_PROXY
+      delete baseEnv.no_proxy
+      const childEnv = withLoopbackNoProxy({
+        ...baseEnv,
+        NODE_USE_ENV_PROXY: "1",
+        HTTP_PROXY: proxyUrl,
+        HTTPS_PROXY: proxyUrl,
+        http_proxy: proxyUrl,
+        https_proxy: proxyUrl,
+      })
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        ["-e", `fetch(${JSON.stringify(targetUrl)}).then((r) => r.text()).then((t) => process.stdout.write(t))`],
+        { env: childEnv },
+      )
+      assert.equal(stdout, JSON.stringify({ ok: true }))
+    } finally {
+      proxy.close()
+      target.close()
+    }
   })
 
   test("browser flags follow the proxy and window mode", () => {

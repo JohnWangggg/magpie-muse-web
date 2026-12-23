@@ -4,6 +4,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { dataDir, enginePort } from "./engine/paths.mjs"
 import { browserOptions } from "./engine/browser.mjs"
+import { withLoopbackNoProxy } from "./engine/net.mjs"
 import { VERSION } from "./engine/version.mjs"
 
 const PROVIDER = "muse-web"
@@ -135,7 +136,7 @@ export const MuseWebPlugin = async (_input, options) => {
         detached: true,
         stdio: "ignore",
         windowsHide: true,
-        env: { ...process.env, NODE_USE_ENV_PROXY: "1", MUSE_WEB_PARENT_PID: String(process.pid) },
+        env: withLoopbackNoProxy({ ...process.env, NODE_USE_ENV_PROXY: "1", MUSE_WEB_PARENT_PID: String(process.pid) }),
       })
       child.on("error", () => {})
       child.unref()

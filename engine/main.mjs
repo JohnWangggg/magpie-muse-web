@@ -8,13 +8,13 @@ import path from "node:path"
 import { findBrowser } from "./browser.mjs"
 import { Logins } from "./login.mjs"
 import { AuthError, Muse, QuotaError, redact } from "./muse.mjs"
-import { proxiedFetch, resolveProxy } from "./net.mjs"
+import { proxiedFetch, resolveProxy, withLoopbackNoProxy } from "./net.mjs"
 import { watchParent } from "./parent.mjs"
 import { dataDir, engineKey, enginePort } from "./paths.mjs"
 import { createServer, VERSION } from "./server.mjs"
 import { Store } from "./store.mjs"
 
-const env = process.env
+const env = Object.assign(process.env, withLoopbackNoProxy(process.env))
 const dir = dataDir(env)
 mkdirSync(dir, { recursive: true })
 const logFile = path.join(dir, "engine.log")

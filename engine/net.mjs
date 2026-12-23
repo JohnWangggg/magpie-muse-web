@@ -66,3 +66,31 @@ export function proxiedFetch(proxy, base = globalThis.fetch) {
   if (!proxy || proxy === "direct" || typeof globalThis.Bun === "undefined") return base
   return (url, init = {}) => base(url, { ...init, proxy })
 }
+
+const LOOPBACK_HOSTS = ["127.0.0.1", "localhost", "::1"]
+
+// Keep loopback CDP/control requests direct even when the parent process passes
+// HTTP_PROXY/HTTPS_PROXY with NODE_USE_ENV_PROXY=1 and no NO_PROXY.
+export function withLoopbackNoProxy(env = process.env) {
+  const seen = new Set()
+  const merged = []
+  for (const raw of [env.NO_PROXY, env.no_proxy]) {
+    for (const part of String(raw || "").split(",")) {
+      const host = part.trim()
+      if (!host) continue
+      const key = host.toLowerCase()
+      if (!seen.has(key)) {
+        seen.add(key)
+        merged.push(host)
+      }
+    }
+  }
+  for (const host of LOOPBACK_HOSTS) {
+    if (!seen.has(host)) {
+      seen.add(host)
+      merged.push(host)
+    }
+  }
+  const value = merged.join(",")
+  return { ...env, NO_PROXY: value, no_proxy: value }
+}
