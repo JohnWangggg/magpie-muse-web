@@ -144,6 +144,20 @@ describe("pure parts", () => {
     // a rendered tool_call code block: no fences left, its label on a line of its own
     const rendered = parseToolCalls('我来找：\ntool_call\n{"name": "shell", "arguments": {"command": "find . -not -path \\"*/node_modules/*\\""}}\n', tools)
     assert.deepEqual(rendered, { calls: [{ name: "shell", arguments: '{"command":"find . -not -path \\"*/node_modules/*\\""}' }], content: "我来找：" })
+    // several fence-dropped blocks: each label owns only its leading JSON value, in order;
+    // braces/quotes/backslashes inside strings and Copy lines between blocks don't break it
+    const multi = parseToolCalls('先查：\ntool_call\n{"name": "shell", "arguments": {"command": "echo \\" } \\\\ ]]"}} \nCopy\n再读：\ntool_call\n{"name": "read", "arguments": {"path": "a"}}\n复制\n完成。', tools)
+    assert.deepEqual(multi, { calls: [{ name: "shell", arguments: '{"command":"echo \\" } \\\\ ]]"}' }, { name: "read", arguments: '{"path":"a"}' }], content: "先查：\n\n再读：\n\n完成。" })
+    // a JSON array after a label is several calls
+    const array = parseToolCalls('tool_call\n[{"name": "shell", "arguments": {"command": "pwd"}}, {"name": "read", "arguments": {"path": "a"}}]\nCopy code', tools)
+    assert.deepEqual(array, { calls: [{ name: "shell", arguments: '{"command":"pwd"}' }, { name: "read", arguments: '{"path":"a"}' }], content: "" })
+    // a tool_call line inside a JSON string argument is data, not another block
+    const nested = parseToolCalls('tool_call\n{"name": "shell", "arguments": {"command": "echo a\\ntool_call\\necho b"}}\ntool_call\n{"name": "read", "arguments": {"path": "a"}}', tools)
+    assert.deepEqual(nested, { calls: [{ name: "shell", arguments: '{"command":"echo a\\ntool_call\\necho b"}' }, { name: "read", arguments: '{"path":"a"}' }], content: "" })
+    // an unknown trailing block stays text and does not drop the valid call before it
+    const trailing = parseToolCalls('我来：\ntool_call\n{"name": "shell", "arguments": {"command": "pwd"}}\ntool_call\n{"name": "rm", "arguments": {}}', tools)
+    assert.deepEqual(trailing, { calls: [{ name: "shell", arguments: '{"command":"pwd"}' }], content: '我来：\n\ntool_call\n{"name": "rm", "arguments": {}}' })
+    assert.deepEqual(parseToolCalls('tool_call\n{"name": "shell", "version": 2}\ntool_call\n{"name": "read", "arguments": {"path": "a"}}', tools), { calls: [{ name: "read", arguments: '{"path":"a"}' }], content: 'tool_call\n{"name": "shell", "version": 2}' })
   })
 
   test("settle: a restyled list marker is held back and nothing is sent twice", () => {

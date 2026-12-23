@@ -123,6 +123,29 @@ function parseJSON(raw) {
   }
 }
 
+// End index (exclusive) of the JSON object/array starting at or after `start`, or -1. Strings and
+// escapes are honoured so braces, brackets and tool_call lines inside arguments don't end it early.
+function jsonValueEnd(text, start) {
+  let i = start
+  while (i < text.length && /\s/.test(text[i])) i++
+  if (text[i] !== "{" && text[i] !== "[") return -1
+  const stack = []
+  let inString = false
+  for (; i < text.length; i++) {
+    const ch = text[i]
+    if (inString) {
+      if (ch === "\\") i++
+      else if (ch === '"') inString = false
+    } else if (ch === '"') inString = true
+    else if (ch === "{" || ch === "[") stack.push(ch === "{" ? "}" : "]")
+    else if (ch === "}" || ch === "]") {
+      if (stack.pop() !== ch) return -1
+      if (!stack.length) return i + 1
+    }
+  }
+  return -1
+}
+
 // {calls: [{name, arguments}], content} from a reply. Only names among the request's tools count.
 // A reply that quotes a tool-shaped JSON while explaining something is text, not a call: tags and
 // ```tool_call fences are explicit, while ```json and bare JSON count only when the whole reply is
@@ -131,6 +154,7 @@ export function parseToolCalls(text, tools) {
   const names = new Set(functions(tools).map((f) => f.name))
   const calls = []
   let content = text
+  let fromLabels = false
   for (const m of text.matchAll(TAG)) {
     const parsed = parseJSON(m[1])
     for (const item of Array.isArray(parsed) ? parsed : [parsed]) {
@@ -162,21 +186,41 @@ export function parseToolCalls(text, tools) {
       content = ""
     } else {
       // The page dropped the fences of a rendered tool_call block but kept its label.
+      const spans = []
+      let cursor = 0
       for (const m of text.matchAll(LABEL)) {
-        const rest = parseJSON(text.slice(m.index + m[0].length))
+        if (m.index < cursor) continue
+        const start = m.index + m[0].length
+        const end = jsonValueEnd(text, start)
+        if (end === -1) continue
+        cursor = end
+        const rest = parseJSON(text.slice(start, end))
         const found = rest === undefined ? null : (Array.isArray(rest) ? rest : [rest]).map((item) => asCall(item, names, true))
         if (!found?.length || !found.every(Boolean)) continue
         calls.push(...found)
-        content = text.slice(0, m.index + (m[0].startsWith("\n") ? 1 : 0))
-        break
+        let cutEnd = end
+        while (cutEnd < text.length && (text[cutEnd] === " " || text[cutEnd] === "\t")) cutEnd++
+        spans.push([m.index + (m[0].startsWith("\n") ? 1 : 0), cutEnd < text.length && (text[cutEnd] === "\n" || text[cutEnd] === "\r") || cutEnd === text.length ? cutEnd : end])
+      }
+      if (spans.length) {
+        fromLabels = true
+        content = ""
+        let at = 0
+        for (const [from, to] of spans) {
+          content += text.slice(at, from)
+          at = to
+        }
+        content += text.slice(at)
       }
     }
   }
-  if (calls.length) content = stripLabels(content)
+  if (calls.length) content = stripLabels(content, fromLabels)
   return { calls, content: content.replace(/\n{3,}/g, "\n\n").trim() }
 }
 
 // A rendered code block leaves its language label and copy button behind as lines of their own.
-export function stripLabels(text) {
-  return text.replace(/^[ \t]*(?:tool_call|json|JSON|复制|复制代码|Copy|Copy code)[ \t]*(?:\n|$)/gm, "")
+export function stripLabels(text, copyOnly = false) {
+  return text.replace(copyOnly
+    ? /^[ \t]*(?:复制|复制代码|Copy|Copy code)[ \t]*(?:\n|$)/gm
+    : /^[ \t]*(?:tool_call|json|JSON|复制|复制代码|Copy|Copy code)[ \t]*(?:\n|$)/gm, "")
 }
