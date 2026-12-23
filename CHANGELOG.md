@@ -1,5 +1,10 @@
 # 更新记录
 
+## 0.7.6 · 2026-12-23
+
+- 新增：`/v1/health` 返回 `browser`，写明最近一次启动用的是哪个浏览器、是否 macOS 私有副本（`isolated`）、是否还在运行。`isolated` 为 `false` 或没有这个字段，说明引擎在 0.7.4 之前（[#18](https://github.com/JohnWangggg/magpie-muse-web/issues/18) 的现象在 0.7.4 已修，报告用的是旧版）。
+- 版本：connector 同步为 `0.1.6`，安装示例里的引擎版本号升到 `0.7.6`。
+
 ## 0.7.5 · 2026-12-15
 
 - 修复：macOS 上克隆 Chrome 时带过来的扩展属性（`com.apple.FinderInfo`、`com.apple.macl`、`com.apple.provenance`）会让 `codesign` 报 `resource fork, Finder information, or similar detritus not allowed`，私有副本创建失败并悄悄回退到原 Chrome，点图标没窗口的问题再次出现。克隆后、签名前先执行 `xattr -cr` 清掉这些属性（[#17](https://github.com/JohnWangggg/magpie-muse-web/pull/17)）。

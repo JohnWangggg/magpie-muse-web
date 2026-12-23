@@ -2,6 +2,7 @@
 // chat SSE · 401 sign-in expired · 429 account busy · 503 engine trouble.
 import http from "node:http"
 import { randomUUID, timingSafeEqual } from "node:crypto"
+import { browserStatus } from "./browser.mjs"
 import { AuthError, expiryMs, PromptTooLongError, QuotaError, redact, renewSession } from "./muse.mjs"
 import { buildPrompt, PromptError } from "./prompt.mjs"
 import { functions, parseToolCalls, stripLabels, TOOLS_REMINDER, toolChoiceRequired, toolsPrompt } from "./tools.mjs"
@@ -275,7 +276,9 @@ export function createServer({ muse, logins, store, key, port = 18611, log = () 
   }
 
   const routes = {
-    "GET /v1/health": (req, res) => json(res, 200, { ok: true, engine: "muse-web", version: VERSION, accounts: store.count() }),
+    // browser.isolated: the engine's browser runs from its own app copy, so the daily Chrome
+    // keeps its Dock icon and can still be opened (issue #15). null until the first launch.
+    "GET /v1/health": (req, res) => json(res, 200, { ok: true, engine: "muse-web", version: VERSION, accounts: store.count(), browser: browserStatus() }),
     "GET /v1/models": (req, res) => {
       authorize(req)
       json(res, 200, { object: "list", data: [{ id: MODEL, object: "model", owned_by: "muse.ai" }] })

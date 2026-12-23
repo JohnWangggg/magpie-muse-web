@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, symlinkSync, writeFile
 import { rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { browserCandidates, browserOptions, findBrowser, launchBrowser, sweepProfiles } from "../engine/browser.mjs"
+import { browserCandidates, browserOptions, browserStatus, findBrowser, launchBrowser, sweepProfiles } from "../engine/browser.mjs"
 import { Muse } from "../engine/muse.mjs"
 
 const executable = findBrowser()
@@ -58,15 +58,22 @@ test("a browser left in the legacy profile cannot block a new engine", { skip: !
   let old, next
   const muse = new Muse({ ...opts, site: "http://127.0.0.1" })
   try {
+    assert.equal(browserStatus(), null, "nothing has been started yet")
     old = await launchBrowser(opts)
+    const status = browserStatus()
+    assert.equal(status.running, true)
+    assert.equal(status.path, executable)
+    assert.equal(status.isolated, false, "no appCacheDir was given, so nothing was copied")
     next = await muse.start()
     assert.notEqual(next.profileDir, old.profileDir)
     assert.notEqual(next.proc.pid, old.proc.pid)
+    assert.equal(browserStatus().running, true, "the newest launch is the one reported")
     assert.ok(await next.browser.send("Browser.getVersion"))
     // Recovery must neither kill another browser nor delete its singleton lock.
     assert.ok(await old.browser.send("Browser.getVersion"))
     await muse.stop()
     assert.equal(existsSync(next.profileDir), false)
+    assert.equal(browserStatus().running, false)
   } finally {
     await muse.stop()
     await old?.close()

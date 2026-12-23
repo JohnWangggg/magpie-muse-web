@@ -153,6 +153,16 @@ export function sweepProfiles(root) {
 
 const STDERR_LIMIT = 4096
 
+// What the last launch actually started. macOS isolates the engine's browser in a private copy
+// of the app bundle; without that copy a window-less process owns the daily Chrome's identity.
+let launched = null
+
+export function browserStatus() {
+  if (!launched) return null
+  const { proc, path: file, isolated, started } = launched
+  return { path: file, isolated, started, running: !!proc && proc.exitCode === null && !proc.killed }
+}
+
 // Chrome's own message (a missing library, a locked profile, a rejected flag) is the only useful
 // clue when it exits before its debugging port opens; a bare "exited during start" hides all of it.
 function startFailure({ code, signal, stderr }) {
@@ -184,11 +194,14 @@ export async function launchBrowser({ executable, profileDir, appCacheDir, tempo
     if (temporary) await rm(profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }).catch(() => {})
   }
   let proc
+  const record = { path: executable, isolated: !!app, started: Date.now() }
+  launched = record
   try {
     proc = spawn(executable, browserArgs({ port, profileDir, headless, hidden, proxy, url }), {
       stdio: ["ignore", "ignore", "pipe"],
       windowsHide: headless || hidden,
     })
+    record.proc = proc
   } catch (err) {
     await cleanup()
     throw err
