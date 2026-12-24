@@ -4,3 +4,4 @@ node_modules/
 *.tgz
 .env
 .env.*
+package-lock.json

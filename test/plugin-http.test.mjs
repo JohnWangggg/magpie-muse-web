@@ -22,6 +22,12 @@ test("the plugin closes every connection it makes to the engine", async () => {
     } else if (req.url === "/v1/usage") {
       res.writeHead(200, { "content-type": "application/json" })
       res.end(JSON.stringify({ plan: "free", windows: [] }))
+    } else if (req.url === "/v1/session/refresh") {
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify({ expires: Date.now() + 60_000 }))
+    } else if (req.url === "/v1/login") {
+      res.writeHead(200, { "content-type": "application/json" })
+      res.end(JSON.stringify({ id: "login-http", url: `http://127.0.0.1:${port}/login/login-http` }))
     } else {
       res.writeHead(200, { "content-type": "text/event-stream" })
       res.end("data: [DONE]\n\n")
@@ -46,6 +52,12 @@ test("the plugin closes every connection it makes to the engine", async () => {
     const usage = await hooks.auth.usage(auth)
     assert.equal(usage.signIn, "kept")
 
+    const refreshed = await hooks.auth.refresh(await auth())
+    assert.ok(refreshed.expires > Date.now())
+
+    const login = await hooks.auth.methods[0].authorize()
+    assert.match(login.url, /\/login\/login-http$/)
+
     // The chat loader streams from the engine too: one call, closed when it ends.
     const loaded = await hooks.auth.loader(auth)
     const streamed = await loaded.fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
@@ -58,6 +70,8 @@ test("the plugin closes every connection it makes to the engine", async () => {
 
     assert.ok(seen.some((r) => r.url === "/v1/health"), "the plugin probed the engine")
     assert.ok(seen.some((r) => r.url === "/v1/usage"), "the plugin called usage")
+    assert.ok(seen.some((r) => r.url === "/v1/session/refresh"), "the plugin refreshed the session")
+    assert.ok(seen.some((r) => r.url === "/v1/login"), "the plugin started login")
     assert.ok(seen.some((r) => r.url === "/v1/chat/completions"), "the plugin streamed a chat")
     for (const r of seen) assert.equal(r.connection, "close", `${r.url} found reuse of a keep-alive connection`)
   } finally {

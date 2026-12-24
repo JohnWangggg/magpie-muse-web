@@ -29,8 +29,26 @@ function listen() {
         return
       }
       if (mode === "401") {
-        const payload = JSON.stringify({ error: { message: "session refused", type: "authentication_error" } })
+        const payload = JSON.stringify({ error: { message: "session refused", type: "authentication_error", code: "session_expired" } })
         res.writeHead(401, { "content-type": "application/json", "content-length": Buffer.byteLength(payload) })
+        res.end(payload)
+        return
+      }
+      if (mode === "engine_key_invalid") {
+        const payload = JSON.stringify({ error: { message: "bad engine key", type: "authentication_error", code: "engine_key_invalid" } })
+        res.writeHead(401, { "content-type": "application/json", "content-length": Buffer.byteLength(payload) })
+        res.end(payload)
+        return
+      }
+      if (mode === "login_error") {
+        const payload = JSON.stringify({ error: { message: "no display available", code: "login_failed" } })
+        res.writeHead(500, { "content-type": "application/json", "content-length": Buffer.byteLength(payload) })
+        res.end(payload)
+        return
+      }
+      if (mode === "bad_json") {
+        const payload = "<html>gateway error</html>"
+        res.writeHead(502, { "content-type": "text/html", "content-length": Buffer.byteLength(payload) })
         res.end(payload)
         return
       }
@@ -92,6 +110,8 @@ function listen() {
 }
 
 async function boot() {
+  const prevEngine = process.env.MUSE_WEB_ENGINE
+  const prevKey = process.env.MUSE_WEB_ENGINE_KEY
   const fake = listen()
   fake.server.listen(0, "127.0.0.1")
   await once(fake.server, "listening")
@@ -105,7 +125,13 @@ async function boot() {
     hooks,
     loaded,
     url: `http://127.0.0.1:${port}/v1/chat/completions`,
-    close: () => new Promise((resolve, reject) => fake.server.close((err) => err ? reject(err) : resolve())),
+    close: () => new Promise((resolve, reject) => {
+      if (prevEngine === undefined) delete process.env.MUSE_WEB_ENGINE
+      else process.env.MUSE_WEB_ENGINE = prevEngine
+      if (prevKey === undefined) delete process.env.MUSE_WEB_ENGINE_KEY
+      else process.env.MUSE_WEB_ENGINE_KEY = prevKey
+      fake.server.close((err) => err ? reject(err) : resolve())
+    }),
   }
 }
 
@@ -171,7 +197,7 @@ test("401 is marked expired and 429 stays an OpenAI error", async () => {
 })
 
 test("chat.headers ignores other providers", async () => {
-  const hooks = await MuseWebPlugin()
+  const hooks = await MuseWebPlugin({}, { engine: "http://127.0.0.1:1" })
   const output = { headers: {} }
   await hooks["chat.headers"]({ sessionID: "sess-9", model: { providerID: "openai" } }, output)
   assert.deepEqual(output.headers, {})
@@ -267,7 +293,7 @@ test("the usage card shows the account the engine describes, without inventing a
 })
 
 test("config describes the model and keeps what the user configured", async () => {
-  const hooks = await MuseWebPlugin()
+  const hooks = await MuseWebPlugin({}, { engine: "http://127.0.0.1:1" })
   const cfg = { provider: { "muse-web": { name: "我的 Muse", models: { extra: { name: "Extra" } } } } }
   await hooks.config(cfg)
   const p = cfg.provider["muse-web"]
@@ -285,11 +311,13 @@ test("config describes the model and keeps what the user configured", async () =
 
 test("an unreachable engine is an error, not an expired sign-in", async () => {
   const fx = await boot()
+  const closedOrigin = new URL(fx.url).origin
   await fx.close()
-  const usage = await fx.hooks.auth.usage(async () => ({ type: "api", key: "acct-handle-1" }))
+  const hooks = await MuseWebPlugin({}, { engine: closedOrigin, key: "engine-test-key" })
+  const usage = await hooks.auth.usage(async () => ({ type: "api", key: "acct-handle-1" }))
   assert.deepEqual(usage, { error: "engine unreachable" })
   await assert.rejects(
-    () => fx.hooks.auth.refresh({ type: "api", key: "acct-handle-1" }),
+    () => hooks.auth.refresh({ type: "api", key: "acct-handle-1" }),
     (err) => err.message === "engine unreachable" && err.signIn === undefined,
   )
 })
@@ -307,6 +335,77 @@ test("an engine off this machine has to be https", async () => {
     const loaded = await secure.auth.loader(async () => ({ type: "api", key: "acct-handle-1" }))
     assert.equal(loaded.baseURL, "https://engine.example/v1")
   } finally {
-    process.env.MUSE_WEB_ENGINE = was
+    if (was === undefined) delete process.env.MUSE_WEB_ENGINE
+    else process.env.MUSE_WEB_ENGINE = was
+  }
+})
+
+test("engine_key_invalid 401 does not mark signIn expired", async () => {
+  const fx = await boot()
+  try {
+    await fx.setMode("engine_key_invalid")
+    await assert.rejects(
+      () => fx.hooks.auth.refresh({ type: "api", key: "acct-handle-1" }),
+      (err) => err.signIn === undefined && /bad engine key/.test(err.message),
+    )
+    const usage = await fx.hooks.auth.usage(async () => ({ type: "api", key: "acct-handle-1" }))
+    assert.equal(usage.signIn, undefined)
+    assert.match(usage.error, /bad engine key/)
+    const res = await fx.loaded.fetch(fx.url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "muse-spark", messages: [{ role: "user", content: "hi" }] }),
+    })
+    assert.equal(res.status, 401)
+    assert.equal(res.headers.get("x-magpie-sign-in"), null)
+    assert.equal(res.headers.has("content-length"), false)
+    const body = await res.json()
+    assert.equal(body.error.code, "engine_key_invalid")
+  } finally {
+    await fx.close()
+  }
+})
+
+test("loader accepts a Request instance and falls back to x-magpie-session", async () => {
+  const fx = await boot()
+  try {
+    fx.seen.length = 0
+    const req = new Request(fx.url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-magpie-session": "magpie-sess-42",
+      },
+      body: JSON.stringify({ model: "muse-spark", messages: [{ role: "user", content: "hello" }] }),
+    })
+    const res = await fx.loaded.fetch(req)
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get("x-magpie-sign-in"), "kept")
+    const hit = fx.seen.find((r) => r.url === "/v1/chat/completions")
+    assert.equal(hit.method, "POST")
+    assert.equal(hit.session, "magpie-sess-42")
+    assert.equal(hit.account, "acct-handle-1")
+    assert.match(hit.body, /hello/)
+  } finally {
+    await fx.close()
+  }
+})
+
+test("browserLogin surfaces engine error message on non-OK /v1/login", async () => {
+  const fx = await boot()
+  try {
+    await fx.setMode("login_error")
+    const oauth = fx.hooks.auth.methods.find((m) => m.type === "oauth")
+    await assert.rejects(
+      () => oauth.authorize(),
+      /no display available/,
+    )
+    await fx.setMode("bad_json")
+    await assert.rejects(
+      () => oauth.authorize(),
+      /HTTP 502/,
+    )
+  } finally {
+    await fx.close()
   }
 })
