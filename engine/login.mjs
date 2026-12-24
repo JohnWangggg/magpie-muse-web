@@ -7,8 +7,8 @@ import { randomBytes } from "node:crypto"
 import { existsSync, rmSync } from "node:fs"
 import path from "node:path"
 import { launchBrowser } from "./browser.mjs"
-import { CDP } from "./cdp.mjs"
-import { AuthError, ESSENTIAL, renewSession } from "./muse.mjs"
+import { CDP, httpJSON } from "./cdp.mjs"
+import { ESSENTIAL, renewSession } from "./muse.mjs"
 
 // A sign-in window needs a desktop. Linux servers and SSH sessions often have none.
 export function noDesktop(platform = process.platform, env = process.env) {
@@ -25,11 +25,14 @@ export class Logins {
 
   // Closes every sign-in window still open, e.g. when the engine stops.
   stopAll() {
-    for (const run of this.runs.values()) run.stop?.()
+    for (const run of this.runs.values()) {
+      run.stopped = true
+      run.stop?.()
+    }
   }
 
   async openChat(port) {
-    const list = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) }).then((r) => r.json())
+    const list = await httpJSON(`http://127.0.0.1:${port}/json/list`, 2000)
     const tab = list.find((t) => t.type === "page")
     if (!tab) return
     const page = await CDP.connect(tab.webSocketDebuggerUrl)
@@ -43,7 +46,7 @@ export class Logins {
   async start(browser = "") {
     const id = randomBytes(9).toString("base64url")
     const profileDir = path.join(this.dir, id)
-    const run = { status: "starting" }
+    const run = { status: "starting", stopped: false }
     this.runs.set(id, run)
     if (!this.headless && noDesktop()) {
       Object.assign(run, { status: "failed", error: "这台 Linux 没有图形桌面（DISPLAY / WAYLAND_DISPLAY 都没设），弹不出登录窗口；请在有桌面的会话里登录" })
@@ -61,7 +64,14 @@ export class Logins {
     try {
       opened = await launchBrowser({ executable, profileDir, appCacheDir: this.appCacheDir, headless: this.headless, proxy: this.proxy, url: `${this.site}/` })
     } catch (err) {
+      try { rmSync(profileDir, { recursive: true, force: true, maxRetries: 3 }) } catch {}
       Object.assign(run, { status: "failed", error: `打不开浏览器: ${err.message}` })
+      return id
+    }
+    if (run.stopped) {
+      await opened.close().catch(() => {})
+      try { rmSync(profileDir, { recursive: true, force: true, maxRetries: 3 }) } catch {}
+      Object.assign(run, { status: "failed", error: "引擎停止了，登录没有完成" })
       return id
     }
     run.status = "pending"
@@ -78,7 +88,10 @@ export class Logins {
       Object.assign(run, fields)
       close()
     }
-    run.stop = () => finish({ status: "failed", error: "引擎停止了，登录没有完成" })
+    run.stop = () => {
+      run.stopped = true
+      finish({ status: "failed", error: "引擎停止了，登录没有完成" })
+    }
     opened.proc.on("exit", () => { if (!closed) finish({ status: "failed", error: "登录窗口在登录完成前被关掉了" }) })
     const started = Date.now()
     let busy = false
@@ -99,16 +112,18 @@ export class Logins {
           const renewed = await renewSession(this.site, got.cookies, got.exp, { fetchImpl: this.fetchImpl, wakeVm: false })
           // the window has done its part; onDone may still be checking the account answers
           close()
+          if (run.stopped || run.status !== "pending") return
           run.step = "已领到会话，正在发一条测试消息确认账号能回答"
           try {
             const saved = await this.onDone(renewed.cookies, renewed.cookies_exp, renewed.label, renewed.vm)
+            if (run.stopped || run.status !== "pending") return
             finish({ status: "done", handle: saved.handle, expires: saved.expires, label: saved.label })
           } catch (err) {
             finish({ status: "failed", error: err.message })
           }
         }
       } catch (err) {
-        if (!(err instanceof AuthError)) run.note = err.message
+        run.note = err.message
       } finally {
         busy = false
       }

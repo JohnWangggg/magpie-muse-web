@@ -1,5 +1,7 @@
 // Minimal Chrome DevTools Protocol client over the runtime's own WebSocket (Bun, Node ≥ 22).
 // Ported from muse2api's cdp.py (MIT, MUSE2API Authors).
+import http from "node:http"
+import { shouldBypassProxy } from "./net.mjs"
 
 export class CDPError extends Error {}
 
@@ -43,15 +45,19 @@ export class CDP {
       if (msg.error) waiter.reject(new CDPError(`${waiter.method}: ${msg.error.message ?? JSON.stringify(msg.error)}`))
       else waiter.resolve(msg.result ?? {})
     })
-    ws.addEventListener("close", () => {
-      this.closed = true
-      for (const fn of this.closers.splice(0)) fn()
-      for (const waiter of this.pending.values()) {
-        clearTimeout(waiter.timer)
-        waiter.reject(new CDPError(`${waiter.method}: connection closed`))
-      }
-      this.pending.clear()
-    })
+    ws.addEventListener("close", () => this._drain())
+  }
+
+  _drain() {
+    this.closed = true
+    for (const fn of this.closers.splice(0)) {
+      try { fn() } catch {}
+    }
+    for (const waiter of this.pending.values()) {
+      clearTimeout(waiter.timer)
+      waiter.reject(new CDPError(`${waiter.method}: connection closed`))
+    }
+    this.pending.clear()
   }
 
   send(method, params = {}, timeoutMs = this.timeoutMs) {
@@ -63,7 +69,13 @@ export class CDP {
         reject(new CDPError(`CDP ${method} timed out`))
       }, timeoutMs)
       this.pending.set(id, { resolve, reject, timer, method })
-      this.ws.send(JSON.stringify({ id, method, params }))
+      try {
+        this.ws.send(JSON.stringify({ id, method, params }))
+      } catch (err) {
+        clearTimeout(timer)
+        this.pending.delete(id)
+        reject(err)
+      }
     })
   }
 
@@ -79,7 +91,7 @@ export class CDP {
   }
 
   close() {
-    this.closed = true
+    this._drain()
     try {
       this.ws.close()
     } catch {}
@@ -87,6 +99,30 @@ export class CDP {
 }
 
 export async function httpJSON(url, timeoutMs = 5000) {
+  const parsed = new URL(url)
+  // Avoid env HTTP(S)_PROXY for loopback DevTools endpoints in both Node and Bun.
+  if (parsed.protocol === "http:" && shouldBypassProxy(parsed, {})) {
+    return new Promise((resolve, reject) => {
+      const req = http.get(parsed, { agent: false, headers: { connection: "close" } }, (res) => {
+        let body = ""
+        res.setEncoding("utf8")
+        res.on("data", (chunk) => { body += chunk })
+        res.on("error", reject)
+        res.on("end", () => {
+          const status = res.statusCode ?? 0
+          if (status < 200 || status >= 300) return reject(new Error(`HTTP ${status}`))
+          try {
+            resolve(JSON.parse(body))
+          } catch (err) {
+            reject(err)
+          }
+        })
+      })
+      req.setTimeout(timeoutMs, () => req.destroy(new Error(`HTTP timeout: ${url}`)))
+      req.on("error", reject)
+    })
+  }
   const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) })
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
   return res.json()
 }

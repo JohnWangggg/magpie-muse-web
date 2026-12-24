@@ -39,6 +39,22 @@ export function findBrowser(env = process.env, platform = process.platform, exis
   return browserCandidates(platform, env).find((p) => exists(p)) ?? null
 }
 
+export function isAllowedBrowser(candidate, env = process.env, platform = process.platform, exists = existsSync) {
+  const raw = String(candidate || "").trim()
+  if (!raw) return false
+  const resolve = platform === "win32" ? path.win32.resolve : path.resolve
+  const norm = (p) => {
+    const resolved = resolve(p)
+    return platform === "win32" ? resolved.toLowerCase() : resolved
+  }
+  const target = resolve(raw)
+  const targetKey = platform === "win32" ? target.toLowerCase() : target
+  const allowed = new Set(browserCandidates(platform, env).map(norm))
+  const own = (env.MUSE_WEB_CHROME || "").trim()
+  if (own) allowed.add(norm(own))
+  return allowed.has(targetKey) && Boolean(exists(target))
+}
+
 // The name a person recognizes for a browser executable, used in the sign-in choices.
 function browserName(file) {
   const lower = file.toLowerCase()
@@ -89,7 +105,6 @@ export function browserArgs({ port, profileDir, headless, hidden = false, proxy,
   const args = [
     `--remote-debugging-port=${port}`,
     "--remote-debugging-address=127.0.0.1",
-    "--remote-allow-origins=*",
     `--user-data-dir=${profileDir}`,
     "--no-first-run",
     "--no-default-browser-check",
@@ -103,7 +118,6 @@ export function browserArgs({ port, profileDir, headless, hidden = false, proxy,
     "--disable-dev-shm-usage",
     "--autoplay-policy=no-user-gesture-required",
     "--window-size=1280,900",
-    "--proxy-bypass-list=<-loopback>",
     // Cookies go in and out through CDP, so the profile needs no OS keychain; without these
     // macOS asks for one (and shows "keychain not found" under a HOME that has none).
     "--use-mock-keychain",
@@ -125,8 +139,9 @@ export function browserArgs({ port, profileDir, headless, hidden = false, proxy,
 }
 
 // Whether a Chrome is still using this profile. On macOS and Linux its SingletonLock is a
-// symlink to "host-pid"; Windows keeps the profile's files open, so removing it fails there.
-function inUse(dir) {
+// symlink to "host-pid"; Windows does not create SingletonLock, so callers skip sweeping there.
+function inUse(dir, platform = process.platform) {
+  if (platform === "win32") return true
   try {
     const pid = Number(readlinkSync(path.join(dir, "SingletonLock")).split("-").pop())
     if (!(pid > 0)) return false
@@ -140,14 +155,15 @@ function inUse(dir) {
 // Removes the temporary profiles of browsers that are gone: an engine killed outright or a
 // power cut skips the cleanup on close. The list is read before returning, so a profile made
 // after the call is never touched; the removal itself runs on in the background.
-export function sweepProfiles(root) {
+export function sweepProfiles(root, platform = process.platform) {
+  if (platform === "win32") return Promise.resolve()
   let names = []
   try {
     names = readdirSync(root).filter((n) => n.startsWith("run-"))
   } catch {
     return Promise.resolve()
   }
-  return Promise.all(names.map((n) => path.join(root, n)).filter((dir) => !inUse(dir))
+  return Promise.all(names.map((n) => path.join(root, n)).filter((dir) => !inUse(dir, platform))
     .map((dir) => rm(dir, { recursive: true, force: true }).catch(() => {})))
 }
 
@@ -251,15 +267,27 @@ export async function launchBrowser({ executable, profileDir, appCacheDir, tempo
   throw new Error(`browser did not open its debugging port: ${last?.message ?? "timeout"}`)
 }
 
-// Resolves once the process is gone: asked politely first, killed after 3 s.
-export function stopBrowser(proc, browser) {
-  if (!proc.pid || proc.exitCode !== null || proc.signalCode !== null) return Promise.resolve()
-  const gone = new Promise((resolve) => proc.once("exit", resolve))
-  try {
-    browser?.send("Browser.close", {}, 3000).catch(() => {})
-  } catch {}
-  const kill = setTimeout(() => {
-    try { proc.kill() } catch {}
-  }, 3000)
-  return gone.finally(() => clearTimeout(kill))
+// Resolves once the process is gone or after bounded SIGTERM/SIGKILL waits.
+export async function stopBrowser(proc, browser) {
+  if (!proc?.pid || proc.exitCode !== null || proc.signalCode !== null) return
+  const waitExit = (ms) => new Promise((resolve) => {
+    if (proc.exitCode !== null || proc.signalCode !== null) return resolve(true)
+    const onExit = () => {
+      clearTimeout(timer)
+      resolve(true)
+    }
+    const timer = setTimeout(() => {
+      proc.removeListener?.("exit", onExit)
+      resolve(false)
+    }, ms)
+    proc.once("exit", onExit)
+  })
+  if (browser) {
+    try { browser.send("Browser.close", {}, 2000).catch(() => {}) } catch {}
+    if (await waitExit(1000)) return
+  }
+  try { proc.kill() } catch {}
+  if (await waitExit(2000)) return
+  try { proc.kill("SIGKILL") } catch {}
+  await waitExit(2000)
 }

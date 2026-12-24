@@ -35,7 +35,9 @@ export function redact(text) {
 }
 
 // Set-Cookie lines → {cookies, exp} with exp in unix seconds.
+// Deleted cookies (empty value, Max-Age <= 0, or Expires in the past) are emitted as cookies[name] = null, exp[name] = 0.
 export function parseSetCookies(lines, now = Date.now()) {
+  const nowSec = Math.floor(now / 1000)
   const cookies = {}
   const exp = {}
   for (const line of lines || []) {
@@ -44,16 +46,26 @@ export function parseSetCookies(lines, now = Date.now()) {
     if (at <= 0) continue
     const name = pair.slice(0, at).trim()
     const value = pair.slice(at + 1).trim()
-    if (value) cookies[name] = value
+    let hasMaxAge = false
+    let cookieExp
     for (const attr of attrs) {
       const [k, ...rest] = attr.split("=")
       const key = k.trim().toLowerCase()
       const v = rest.join("=").trim()
-      if (key === "max-age" && /^-?\d+$/.test(v)) exp[name] = Math.floor(now / 1000) + Number(v)
-      else if (key === "expires" && !(name in exp)) {
+      if (key === "max-age" && /^-?\d+$/.test(v)) {
+        cookieExp = nowSec + Number(v)
+        hasMaxAge = true
+      } else if (key === "expires" && !hasMaxAge) {
         const t = Date.parse(v)
-        if (Number.isFinite(t)) exp[name] = Math.floor(t / 1000)
+        if (Number.isFinite(t)) cookieExp = Math.floor(t / 1000)
       }
+    }
+    if (value === "" || (cookieExp !== undefined && cookieExp <= nowSec)) {
+      cookies[name] = null
+      exp[name] = 0
+    } else {
+      cookies[name] = value
+      if (cookieExp !== undefined) exp[name] = cookieExp
     }
   }
   return { cookies, exp }
@@ -101,8 +113,17 @@ export async function renewSession(site, cookies, expires, { fetchImpl = fetch, 
   // (muse2api v1.6.11). Parse them before any status decision, so a refusal never leaves the
   // account on a revoked cookie. The error carries them so the caller can persist them.
   const set = parseSetCookies(typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : [])
-  cur = { ...cur, ...set.cookies }
-  Object.assign(exp, set.exp)
+  for (const [k, v] of Object.entries(set.cookies)) {
+    if (v === null || v === "") {
+      delete cur[k]
+      delete exp[k]
+    } else {
+      cur[k] = v
+    }
+  }
+  for (const [k, v] of Object.entries(set.exp)) {
+    if (k in cur) exp[k] = v
+  }
   const failed = (err) => {
     err.cookies = cur
     err.cookies_exp = exp
@@ -225,12 +246,34 @@ const WARMING = /正在预热|正在預熱|warming up/i
 // The page refused the message itself before any answer appeared.
 const PROMPT_TOO_LONG = /(?:too long|message is too long|prompt is too long|exceeds? .{0,20}(?:limit|length)|maximum context|上下文.{0,10}(?:过长|過長|太长|太長|上限)|(?:消息|訊息).{0,10}(?:过长|過長|太长|太長)|(?:内容|內容).{0,10}(?:过长|過長))/i
 
+// Page text excluding chat bubbles and script/style tags so user/assistant prose never triggers system-status regexes.
+const NON_BUBBLE_TEXT_FN = `function __nonBubbleText(){
+  if (!document.body) return '';
+  var out = [];
+  var w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+    acceptNode: function(n) {
+      var el = n.parentElement;
+      if (!el) return NodeFilter.FILTER_REJECT;
+      if (el.closest('script,style,noscript,div[class*="hatch-chat-groupable-bubble"]')) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    }
+  });
+  var node;
+  while ((node = w.nextNode())) {
+    var v = (node.nodeValue || '').trim();
+    if (v) out.push(v);
+  }
+  return out.join(' ');
+}`
+
+const NON_BUBBLE_TEXT_JS = `(${NON_BUBBLE_TEXT_FN})()`
+
 const READY_JS = `(function(){
   if (document.readyState !== 'complete') return 'loading';
   if (!document.querySelector('textarea')) return 'no-ta';
   var h = document.querySelector('[data-hatch-shell-hydration-state]');
   if (h && h.getAttribute('data-hatch-shell-hydration-state') !== 'hydrated') return 'hydrating';
-  var b = document.body ? (document.body.innerText || '') : '';
+  var b = (${NON_BUBBLE_TEXT_FN})();
   if (${CONNECTING}.test(b)) return 'connecting';
   return 'ready';
 })()`
@@ -252,7 +295,7 @@ const NEEDS_NAV_JS = (forChat) => `(function(forChat){
   var hasStop = !!(document.querySelector('[data-testid="hatch-composer-stop-button"]')
     || document.querySelector('button[aria-label*="Stop" i]')
     || document.querySelector('button[aria-label*="停止"]'));
-  var bodyTxt = document.body ? (document.body.innerText || '') : '';
+  var bodyTxt = (${NON_BUBBLE_TEXT_FN})();
   var hasStuck = ${STUCK}.test(bodyTxt);
   if (hasStop) return 'stop-button';
   if (hasStuck) return 'stuck';
@@ -350,13 +393,7 @@ const SEND_BUTTON_JS = `(function(){
 const SIGNED_OUT = /log in|sign in|create an account|登录|登入|use another account/
 
 // The page's own text outside the conversation's bubbles: what muse.ai says, not the model.
-const NOTICE_JS = `(function(){
-  var t = document.body ? (document.body.innerText || '') : '';
-  document.querySelectorAll('div[class*="hatch-chat-groupable-bubble"]').forEach(function(b){
-    var s = (b.innerText || '').trim(); if (s) t = t.split(s).join(' ');
-  });
-  return t.slice(-1500);
-})()`
+const NOTICE_JS = `(function(){ return (${NON_BUBBLE_TEXT_FN})().slice(-1500); })()`
 // muse.ai's own wording ("已用完使用额度" / "已用完使用額度") and muse2api's list.
 const QUOTA_SPENT = /已用完使用[额額]度|[额額]度不足|[积積]分不足|[达達]到上限|out of credits|usage limit|reached your (?:weekly )?limit|token limit/i
 const ZERO_WIDTH = /[\u200b-\u200d\u2060\ufeff]/g
@@ -391,6 +428,7 @@ export function settle(sent, txt, final = false) {
 }
 
 const USAGE_RETRY_MS = 2 * 60_000
+const MAX_THREADS_PER_ACCOUNT = 200
 const VERIFY = "\u0000verify"
 const VERIFY_PROMPT = "这是一条连通测试，请只回复：OK"
 
@@ -428,12 +466,20 @@ export class Muse {
     this.loadMs = loadMs
     this.onCookies = onCookies
     this.accounts = new Map()
+    // account id → promise tail for per-account serialization; kept outside this.accounts so drop()
+    // clearing accounts cannot split an active lock chain.
+    this.locks = new Map()
     // account id → {at, plan, windows}; survives the browser closing, read again when it runs
     this.usage = new Map()
     this.reading = new Map()
     // account id → when its last reading failed; a VM still connecting isn't asked every poll
     this.usageFailed = new Map()
+    this.activeChats = 0
     this.started = null
+  }
+
+  isBusy() {
+    return this.activeChats > 0
   }
 
   usageOf(accountId) {
@@ -445,18 +491,21 @@ export class Muse {
   readUsage(account, { maxAgeMs = 0 } = {}) {
     const a = this.accounts.get(account.id)
     const had = this.usage.get(account.id)
-    if (had && Date.now() - had.at < maxAgeMs) return Promise.resolve(had)
-    if (!this.started || !a?.contextId) return Promise.resolve(had || null)
+    const withMeta = (hit, stale) => ({ ...hit, asOf: new Date(hit.at).toISOString(), stale })
+    if (had && Date.now() - had.at < maxAgeMs) return Promise.resolve(withMeta(had, false))
+    if (!this.started || !a?.contextId) return Promise.resolve(had ? withMeta(had, true) : null)
     if (this.reading.has(account.id)) return this.reading.get(account.id)
-    if (Date.now() - (this.usageFailed.get(account.id) || 0) < USAGE_RETRY_MS) return Promise.resolve(had || null)
+    if (Date.now() - (this.usageFailed.get(account.id) || 0) < USAGE_RETRY_MS) return Promise.resolve(had ? withMeta(had, true) : null)
     const run = this.openUsage(a).then((meters) => {
       if (!meters.length) throw new GenerationError("设置页的使用情况没有加载出来（账号的虚拟机可能还在预热）")
-      const got = { at: Date.now(), ...usageCard(meters) }
+      const at = Date.now()
+      const got = { at, asOf: new Date(at).toISOString(), stale: false, ...usageCard(meters) }
       this.usage.set(account.id, got)
       this.usageFailed.delete(account.id)
       return got
     }).catch((err) => {
       this.usageFailed.set(account.id, Date.now())
+      if (had) return withMeta(had, true)
       throw err
     }).finally(() => this.reading.delete(account.id))
     this.reading.set(account.id, run)
@@ -467,7 +516,7 @@ export class Muse {
     const { browser, port } = await this.start()
     const { targetId } = await browser.send("Target.createTarget", { url: "about:blank", browserContextId: a.contextId, background: true })
     // a cold browser can take longer than 15 s to answer a navigation while it loads other tabs
-    const page = await CDP.connect(`ws://127.0.0.1:${port}/devtools/page/${targetId}`, { timeoutMs: this.loadMs + 15_000 })
+    let page
     const press = async () => {
       for (const type of ["keyDown", "keyUp"]) {
         await page.send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, ...(type === "keyDown" ? { text: "\r" } : {}) })
@@ -482,7 +531,7 @@ export class Muse {
       return false
     }
     try {
-      await page.send("Page.enable")
+      page = await CDP.connect(`ws://127.0.0.1:${port}/devtools/page/${targetId}`, { timeoutMs: this.loadMs + 15_000 })
       await page.send("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {})
       await page.send("Page.navigate", { url: `${this.site}/thread/new` })
       if (!(await until(settingsButton, this.loadMs))) throw new GenerationError("没有找到设置按钮")
@@ -499,7 +548,7 @@ export class Muse {
       const shown = await until(() => document.querySelectorAll('[role="progressbar"][aria-valuenow]').length > 0, 20_000)
       return shown ? (await page.js(`(${usageOnPage})()`)) || [] : []
     } finally {
-      page.close()
+      page?.close()
       await browser.send("Target.closeTarget", { targetId }).catch(() => {})
     }
   }
@@ -546,18 +595,81 @@ export class Muse {
     return { ready: !!(this.started && a?.contextId && open), tabs: a ? a.threads.size : 0 }
   }
 
-  // account id → {contextId, home: the one chat page, threads: conversation → thread path,
-  // current: the conversation the page shows, lastRenew, opening, renewing, dead}
+  // account id → {id, contextId, home: the one chat page, threads: conversation → thread path,
+  // threadKeys: conversation → nextPrefixKey, current: the conversation the page shows,
+  // lastRenew, opening, creatingContext, renewing, dead, lock}
   acct(accountId) {
     let a = this.accounts.get(accountId)
     if (!a) {
-      a = { contextId: null, home: null, threads: new Map(), current: null, lastRenew: 0, opening: null }
+      a = {
+        id: accountId,
+        contextId: null,
+        home: null,
+        threads: new Map(),
+        threadKeys: new Map(),
+        current: null,
+        lastRenew: 0,
+        opening: null,
+        creatingContext: null,
+        lock: Promise.resolve(),
+      }
       this.accounts.set(accountId, a)
     }
+    if (!a.threadKeys) a.threadKeys = new Map()
+    if (!a.lock) a.lock = Promise.resolve()
+    if (!a.id) a.id = accountId
     return a
   }
 
-  async closeHome(a) {
+  async acquireLock(accountId) {
+    const prev = this.locks.get(accountId) || Promise.resolve()
+    let release
+    const next = new Promise((resolve) => { release = resolve })
+    this.locks.set(accountId, next)
+    await prev
+    let done = false
+    return () => {
+      if (done) return
+      done = true
+      if (this.locks.get(accountId) === next) this.locks.delete(accountId)
+      release()
+    }
+  }
+
+  async withAccountLock(accountId, fn) {
+    const release = await this.acquireLock(accountId)
+    try {
+      return await fn()
+    } finally {
+      release()
+    }
+  }
+
+  hasThread(accountId, conversation = "") {
+    const a = this.accounts.get(accountId)
+    return !!(a && conversation && a.threads.has(conversation))
+  }
+
+  touchThread(a, conversation, threadPath, nextPrefixKey = "") {
+    if (a.threads.has(conversation)) a.threads.delete(conversation)
+    a.threads.set(conversation, threadPath)
+    if (!a.threadKeys) a.threadKeys = new Map()
+    if (a.threadKeys.has(conversation)) a.threadKeys.delete(conversation)
+    if (nextPrefixKey) a.threadKeys.set(conversation, nextPrefixKey)
+    while (a.threads.size > MAX_THREADS_PER_ACCOUNT) {
+      const oldest = a.threads.keys().next().value
+      a.threads.delete(oldest)
+      a.threadKeys.delete(oldest)
+    }
+  }
+
+  deleteThread(a, conversation) {
+    a.threads.delete(conversation)
+    a.threadKeys?.delete(conversation)
+    if (a.current === conversation) a.current = null
+  }
+
+  async _closeHome(a) {
     const h = a.home
     a.home = null
     a.current = null
@@ -568,41 +680,72 @@ export class Muse {
     await browser?.send("Target.closeTarget", { targetId: h.targetId }).catch(() => {})
   }
 
+  async closeHome(a) {
+    if (!a) return
+    if (a.id) return this.withAccountLock(a.id, () => this._closeHome(a))
+    return this._closeHome(a)
+  }
+
   // Drops the account's whole browser context: its cookies, storage and its page.
-  async closeAccount(accountId) {
+  async _closeAccount(accountId) {
     const a = this.accounts.get(accountId)
     if (!a) return
-    await this.closeHome(a)
+    await this._closeHome(a)
     a.threads.clear()
+    a.threadKeys?.clear()
     if (a.contextId) {
-      const { browser } = await this.start()
-      await browser.send("Target.disposeBrowserContext", { browserContextId: a.contextId }).catch(() => {})
+      if (!this.started) {
+        a.contextId = null
+        return
+      }
+      const started = await this.started.catch(() => null)
+      if (started?.browser) {
+        await started.browser.send("Target.disposeBrowserContext", { browserContextId: a.contextId }).catch(() => {})
+      }
     }
     a.contextId = null
+  }
+
+  async closeAccount(accountId) {
+    if (!this.accounts.has(accountId)) return
+    return this.withAccountLock(accountId, () => this._closeAccount(accountId))
   }
 
   // Forgets one conversation's thread: its next message starts a new thread with the whole history.
   async closeTab(accountId, key = "") {
     const a = this.accounts.get(accountId)
     if (!a) return
-    a.threads.delete(key)
-    if (a.current === key) a.current = null
+    this.deleteThread(a, key)
   }
 
   async setCookies(browser, contextId, cookies, expires) {
     const now = Date.now() / 1000
     const secure = this.site.startsWith("https:")
+    const isIp = /^[\d.]+$/.test(this.host) || this.host.includes(":")
+    const domain = (isIp || this.host === "localhost") ? this.host : `.${this.host}`
+    const list = []
     for (const [name, value] of Object.entries(cookies || {})) {
       if (!value) continue
       const e = Number(expires?.[name])
-      const at = Number.isFinite(e) && e > now + 3600 ? e : now + 7 * 86400
-      for (const domain of [`.${this.host}`, this.host]) {
-        await browser.send("Storage.setCookies", {
-          browserContextId: contextId,
-          cookies: [{ name, value, domain, path: "/", secure, expires: at }],
-        }).catch(() => {})
-      }
+      if (Number.isFinite(e) && e > 0 && e <= now) continue
+      const at = Number.isFinite(e) && e > now ? e : now + 7 * 86400
+      list.push({ name, value, domain, path: "/", secure, expires: at })
     }
+    if (list.length) {
+      await browser.send("Storage.setCookies", {
+        browserContextId: contextId,
+        cookies: list,
+      }).catch(() => {})
+    }
+  }
+
+  async pushCookies(account) {
+    const a = this.accounts.get(account.id)
+    if (!this.started || !a?.contextId) return false
+    const started = await this.started.catch(() => null)
+    if (!started?.browser) return false
+    await this.setCookies(started.browser, a.contextId, account.cookies, account.cookies_exp)
+    return true
   }
 
   async waitReady(page, ms) {
@@ -622,49 +765,59 @@ export class Muse {
     if (a.dead) {
       const err = a.dead
       a.dead = null
-      await this.closeAccount(account.id)
+      await this._closeAccount(account.id)
       throw err
     }
     const { browser } = await this.start()
     const due = Date.now() - a.lastRenew > 600_000
     if (!a.contextId) {
-      let { cookies, cookies_exp: exp } = account
-      if (due) ({ cookies, exp } = await this.renewCookies(account, a, browser, cookies, exp))
-      const ctx = await browser.send("Target.createBrowserContext", { disposeOnDetach: false })
-      a.contextId = ctx.browserContextId
-      await this.setCookies(browser, a.contextId, cookies, exp)
+      a.creatingContext ??= (async () => {
+        let { cookies, cookies_exp: exp } = account
+        if (due) ({ cookies, exp } = await this.renewCookies(account, a, browser, cookies, exp))
+        const ctx = await browser.send("Target.createBrowserContext", { disposeOnDetach: false })
+        a.contextId = ctx.browserContextId
+        await this.setCookies(browser, a.contextId, cookies, exp)
+        return a
+      })().finally(() => { a.creatingContext = null })
+      return a.creatingContext
     } else if (due && !a.renewing) {
       // A kept page already has working cookies; refreshing them must not hold up the reply.
       const { cookies, cookies_exp: exp } = account
-      a.renewing = this.renewCookies(account, a, browser, cookies, exp, { closeOnAuth: false })
-        .finally(() => { a.renewing = null })
+      this.renewCookies(account, a, browser, cookies, exp, { closeOnAuth: false }).catch(() => {})
     }
     return a
   }
 
   // Renews cookies and writes them into the context when it already exists.
   // closeOnAuth: a first open closes the context at once; a refresh beside a live chat only marks it.
-  async renewCookies(account, a, browser, cookies, exp, { closeOnAuth = true } = {}) {
-    try {
-      const r = await renewSession(this.site, cookies, exp, { fetchImpl: this.fetchImpl })
-      a.lastRenew = Date.now()
-      this.onCookies(account.id, r.cookies, r.cookies_exp, r.vm)
-      if (a.contextId) await this.setCookies(browser, a.contextId, r.cookies, r.cookies_exp)
-      return { cookies: r.cookies, exp: r.cookies_exp }
-    } catch (err) {
-      // Persist cookies Muse rotated even in a refusal: the next page load must not reuse
-      // credentials the upstream has just revoked (muse2api v1.6.11).
-      if (err.cookies) {
-        this.onCookies(account.id, err.cookies, err.cookies_exp, err.vm)
-        if (a.contextId) await this.setCookies(browser, a.contextId, err.cookies, err.cookies_exp).catch(() => {})
+  renewCookies(account, a = this.acct(account.id), browser = null, cookies = account.cookies, exp = account.cookies_exp, { closeOnAuth = true, wakeVm = true } = {}) {
+    if (a.renewing) return a.renewing
+    const run = (async () => {
+      try {
+        const r = await renewSession(this.site, cookies, exp, { fetchImpl: this.fetchImpl, wakeVm })
+        a.lastRenew = Date.now()
+        this.onCookies(account.id, r.cookies, r.cookies_exp, r.vm, account.generation)
+        if (a.contextId && browser) await this.setCookies(browser, a.contextId, r.cookies, r.cookies_exp)
+        return { cookies: r.cookies, exp: r.cookies_exp, vm: r.vm, vmState: r.vmState }
+      } catch (err) {
+        // Persist cookies Muse rotated even in a refusal: the next page load must not reuse
+        // credentials the upstream has just revoked (muse2api v1.6.11).
+        if (err.cookies) {
+          this.onCookies(account.id, err.cookies, err.cookies_exp, err.vm, account.generation)
+          if (a.contextId && browser) await this.setCookies(browser, a.contextId, err.cookies, err.cookies_exp).catch(() => {})
+        }
+        if (err instanceof AuthError) {
+          if (!closeOnAuth) a.dead = err
+          else await this._closeAccount(account.id)
+          if (closeOnAuth) throw err
+        }
+        return { cookies: err.cookies || cookies, exp: err.cookies_exp || exp }
       }
-      if (err instanceof AuthError) {
-        if (!closeOnAuth) a.dead = err
-        else await this.closeAccount(account.id)
-        if (closeOnAuth) throw err
-      }
-      return { cookies: err.cookies || cookies, exp: err.cookies_exp || exp }
-    }
+    })().finally(() => {
+      if (a.renewing === run) a.renewing = null
+    })
+    a.renewing = run
+    return run
   }
 
   async openTab(account, a) {
@@ -675,34 +828,38 @@ export class Muse {
       browserContextId: a.contextId,
       background: true,
     })
-    const page = await CDP.connect(`ws://127.0.0.1:${port}/devtools/page/${targetId}`, { timeoutMs: 180_000 })
-    await Promise.all([
-      page.send("Network.enable"),
-      page.send("Page.enable"),
-      page.send("Runtime.enable"),
-      page.send("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {}),
-    ])
-    const readyBy = async (ms) => {
-      const end = Date.now() + ms
-      while (Date.now() < end) {
-        await sleep(80)
-        if ((await page.js(READY_JS).catch(() => "")) === "ready") return true
+    let page
+    try {
+      page = await CDP.connect(`ws://127.0.0.1:${port}/devtools/page/${targetId}`, { timeoutMs: 180_000 })
+      await page.send("Emulation.setFocusEmulationEnabled", { enabled: true }).catch(() => {})
+      const readyBy = async (ms) => {
+        const end = Date.now() + ms
+        while (Date.now() < end) {
+          if (page.closed) throw new GenerationError("浏览器页面连接已断开")
+          await sleep(80)
+          if ((await page.js(READY_JS).catch(() => "")) === "ready") return true
+        }
+        return false
       }
-      return false
+      if (await readyBy(this.loadMs)) return { page, targetId, used: false, at: Date.now() }
+      const body = String((await page.js(NON_BUBBLE_TEXT_JS).catch(() => "")) || "")
+      // A VM that is still connecting gets one more window; anything else has already failed.
+      if ((CONNECTING.test(body) || WARMING.test(body)) && (await readyBy(this.loadMs))) {
+        return { page, targetId, used: false, at: Date.now() }
+      }
+      if (SIGNED_OUT.test(body.toLowerCase())) {
+        page.close()
+        page = null
+        await browser.send("Target.closeTarget", { targetId }).catch(() => {})
+        await this._closeAccount(account.id)
+        throw new AuthError("会话已被 muse.ai 登出，需要重新登录")
+      }
+      throw new GenerationError("muse.ai 页面加载超时（没出现聊天输入框）；未确认登录失效")
+    } catch (err) {
+      page?.close()
+      await browser.send("Target.closeTarget", { targetId }).catch(() => {})
+      throw err
     }
-    if (await readyBy(this.loadMs)) return { page, targetId, used: false, at: Date.now() }
-    const body = String((await page.js("document.body ? document.body.innerText.slice(0,1200) : ''").catch(() => "")) || "")
-    // A VM that is still connecting gets one more window; anything else has already failed.
-    if ((CONNECTING.test(body) || WARMING.test(body)) && (await readyBy(this.loadMs))) {
-      return { page, targetId, used: false, at: Date.now() }
-    }
-    page.close()
-    await browser.send("Target.closeTarget", { targetId }).catch(() => {})
-    if (SIGNED_OUT.test(body.toLowerCase())) {
-      await this.closeAccount(account.id)
-      throw new AuthError("会话已被 muse.ai 登出，需要重新登录")
-    }
-    throw new GenerationError("muse.ai 页面加载超时（没出现聊天输入框）；未确认登录失效")
   }
 
   // The account's one chat page, kept open so its connection to the VM stays up: a new page or
@@ -713,7 +870,7 @@ export class Muse {
     if (h && !h.page.closed && (await h.page.js("!!document.querySelector('textarea')").catch(() => false))) return "kept"
     a.opening ??= (async () => {
       const lost = a.home ? (a.home.page.closed ? "lost:closed" : "lost:no-input") : ""
-      await this.closeHome(a)
+      await this._closeHome(a)
       a.home = await this.openTab(account, a)
       return lost ? `new(${lost})` : "new"
     })().finally(() => { a.opening = null })
@@ -721,38 +878,75 @@ export class Muse {
   }
 
   // Shows path in the page. Next.js's router keeps the page and its VM connection; a page
-  // without it is loaded again. An existing thread counts as shown once its bubbles stop changing.
+  // without it is loaded again. An existing thread counts as shown once its bubbles stop changing
+  // and (when navigating via SPA router) the DOM actually swapped away from the previous thread.
   async go(page, path) {
-    const how = await page.js(`(function(p){
-      var n = document.querySelectorAll('div[class*="hatch-chat-groupable-bubble"]').length;
-      if (location.pathname === p) return (p === '/thread/new' && n) ? 'none' : 'here';
+    const navRaw = await page.js(`(function(p){
+      var bs = document.querySelectorAll('div[class*="hatch-chat-groupable-bubble"]');
+      var n = bs.length;
+      var tail = n ? (bs[n - 1].innerText || '').slice(-120) : '';
+      if (location.pathname === p) return JSON.stringify({ how: (p === '/thread/new' && n) ? 'none' : 'here', prevCount: n, prevTail: tail });
+      window.__musePrevBubble = n ? bs[0] : null;
       var r = window.next && window.next.router;
-      if (r && typeof r.push === 'function') { r.push(p); return 'router'; }
-      return 'none';
-    })(${JSON.stringify(path)})`).catch(() => "none")
-    if (how === "none") await page.send("Page.navigate", { url: `${this.site}${path}` })
+      if (r && typeof r.push === 'function') { r.push(p); return JSON.stringify({ how: 'router', prevCount: n, prevTail: tail }); }
+      return JSON.stringify({ how: 'none', prevCount: n, prevTail: tail });
+    })(${JSON.stringify(path)})`).catch(() => "")
+    let nav = { how: "none", prevCount: 0, prevTail: "" }
+    try {
+      if (navRaw) nav = JSON.parse(navRaw)
+    } catch {}
+    let how = nav.how || "none"
     const fresh = path === "/thread/new"
-    const end = Date.now() + (how === "none" ? this.loadMs : 10_000)
-    let last = -1
-    let still = 0
-    while (Date.now() < end) {
-      await sleep(how === "here" ? 0 : 60)
-      const s = JSON.parse((await page.js(`(function(){return JSON.stringify({p:location.pathname,
-        ta:!!document.querySelector('textarea'),
-        n:document.querySelectorAll('div[class*="hatch-chat-groupable-bubble"]').length})})()`).catch(() => "null")) || "null")
-      if (!s || s.p !== path || !s.ta) continue
-      if (fresh ? s.n === 0 : s.n > 0) {
-        still = s.n === last ? still + 1 : 0
-        last = s.n
-        if (fresh || still >= 3) return (await this.waitReady(page, 15_000)) ? how : false
+    const waitPath = async (mode, timeoutMs) => {
+      const end = Date.now() + timeoutMs
+      let last = -1
+      let still = 0
+      while (Date.now() < end) {
+        if (page.closed) return false
+        await sleep(mode === "here" ? 0 : 60)
+        const s = JSON.parse((await page.js(`(function(){
+          var bs = document.querySelectorAll('div[class*="hatch-chat-groupable-bubble"]');
+          var n = bs.length;
+          return JSON.stringify({
+            p: location.pathname,
+            ta: !!document.querySelector('textarea'),
+            n: n,
+            tail: n ? (bs[n - 1].innerText || '').slice(-120) : '',
+            prevConnected: !!(window.__musePrevBubble && window.__musePrevBubble.isConnected)
+          });
+        })()`).catch(() => "null")) || "null")
+        if (!s || s.p !== path || !s.ta) continue
+        if (fresh) {
+          if (s.n === 0) return (await this.waitReady(page, 15_000)) ? mode : false
+        } else if (s.n > 0) {
+          const swapped = mode !== "router" || nav.prevCount === 0 || !s.prevConnected || s.n !== nav.prevCount || s.tail !== nav.prevTail
+          if (!swapped) continue
+          still = s.n === last ? still + 1 : 0
+          last = s.n
+          if (still >= 3) return (await this.waitReady(page, 15_000)) ? mode : false
+        }
       }
+      return false
     }
-    return false
+    try {
+      if (how === "none") await page.send("Page.navigate", { url: `${this.site}${path}` })
+      const ok = await waitPath(how, how === "none" ? this.loadMs : 10_000)
+      if (ok) return ok
+      if (how === "router") {
+        // SPA push timed out without swapping the DOM: fall back to a real navigation.
+        how = "none"
+        await page.send("Page.navigate", { url: `${this.site}${path}` })
+        return await waitPath("none", this.loadMs)
+      }
+      return false
+    } finally {
+      await page.js("delete window.__musePrevBubble").catch(() => {})
+    }
   }
 
   // Puts the page on this conversation's thread when it can continue there, otherwise on a new
   // thread. Returns {how, continues}: continues means only the latest message needs sending.
-  async thread(a, page, conversation, continuing) {
+  async thread(a, page, conversation, continuing, expectedPrefixKey = "") {
     let why = await page.js(NEEDS_NAV_JS(true)).catch(() => "")
     if (why === "stop-button") {
       // a reply left running (the caller went away): stop it, keeping the page
@@ -764,20 +958,30 @@ export class Muse {
     }
     if (why === "stop-button" || why === "stuck") {
       // a reply still running or a page that lost its VM: only a reload gets it back
+      if (conversation) this.deleteThread(a, conversation)
       a.current = null
       await page.send("Page.navigate", { url: `${this.site}/thread/new` })
       if (!(await this.go(page, "/thread/new"))) throw new GenerationError("muse.ai 页面重新加载后没有就绪")
       return { how: `reset(${why})`, continues: false }
     }
-    const path = conversation && a.threads.get(conversation)
-    if (continuing && path) {
-      const how = await this.go(page, path)
+    const savedPath = conversation && a.threads.get(conversation)
+    const savedKey = conversation && a.threadKeys?.get(conversation)
+    const keyMatches = !expectedPrefixKey || !savedKey || savedKey === expectedPrefixKey
+    if (continuing && savedPath && !keyMatches) {
+      // History diverged (edited, regenerated, branched, compacted, or session reused): start fresh.
+      this.deleteThread(a, conversation)
+    }
+    if (continuing && savedPath && keyMatches) {
+      const how = await this.go(page, savedPath)
       const after = how && (await page.js(NEEDS_NAV_JS(true)).catch(() => ""))
       if (how && !after) {
         a.current = conversation
         return { how: how === "here" ? "same" : "back", continues: true }
       }
-      a.threads.delete(conversation)
+      this.deleteThread(a, conversation)
+    }
+    if (conversation && !continuing) {
+      this.deleteThread(a, conversation)
     }
     if (!(await this.go(page, "/thread/new"))) {
       await page.send("Page.navigate", { url: `${this.site}/thread/new` })
@@ -788,10 +992,10 @@ export class Muse {
   }
 
   // The thread muse.ai gave this conversation once it answered, to come back to later.
-  async remember(a, page, conversation) {
+  async remember(a, page, conversation, nextPrefixKey = "") {
     if (!conversation) return
     const p = await page.js("location.pathname").catch(() => "")
-    if (/^\/thread\/[^/]+$/.test(p) && p !== "/thread/new") a.threads.set(conversation, p)
+    if (/^\/thread\/[^/]+$/.test(p) && p !== "/thread/new") this.touchThread(a, conversation, p, nextPrefixKey)
   }
 
   async send(page, prompt) {
@@ -819,7 +1023,9 @@ export class Muse {
         await page.send("Input.dispatchKeyEvent", params)
       }
       await sleep(1000)
-      if (await page.js("!(document.querySelector('textarea')||{value:''}).value").catch(() => false)) return "enter-sent"
+      const cleared = await page.js("(function(){var ta=document.querySelector('textarea');return ta ? !ta.value : null;})()").catch(() => null)
+      if (cleared === true) return "enter-sent"
+      if (cleared === null) return "not-sent"
     }
     return "not-sent"
   }
@@ -857,20 +1063,48 @@ export class Muse {
   // only means muse.ai took the request (muse2api 1.6.1): the session is read again for the
   // VM's state, RUNNING being the only proof it is up.
   async keepAlive(account) {
-    const r = await renewSession(this.site, account.cookies, account.cookies_exp, { fetchImpl: this.fetchImpl })
-    this.onCookies(account.id, r.cookies, r.cookies_exp, r.vm)
+    const a = this.acct(account.id)
+    const r = await (a.renewing || (async () => {
+      const p = (async () => {
+        try {
+          const res = await renewSession(this.site, account.cookies, account.cookies_exp, { fetchImpl: this.fetchImpl })
+          a.lastRenew = Date.now()
+          this.onCookies(account.id, res.cookies, res.cookies_exp, res.vm, account.generation)
+          await this.pushCookies({ ...account, cookies: res.cookies, cookies_exp: res.cookies_exp }).catch(() => {})
+          return { cookies: res.cookies, exp: res.cookies_exp, vm: res.vm, vmState: res.vmState }
+        } catch (err) {
+          if (err.cookies) {
+            this.onCookies(account.id, err.cookies, err.cookies_exp || {}, "", account.generation)
+            await this.pushCookies({ ...account, cookies: err.cookies, cookies_exp: err.cookies_exp || {} }).catch(() => {})
+          }
+          if (err instanceof AuthError) a.dead = true
+          throw err
+        }
+      })()
+      const shared = p.catch((err) => ({ cookies: err.cookies || account.cookies, exp: err.cookies_exp || account.cookies_exp }))
+        .finally(() => { if (a.renewing === shared) a.renewing = null })
+      a.renewing = shared
+      return p
+    })())
     let vmState = r.vmState
     if (r.vm && vmState !== "RUNNING") {
       await sleep(3000)
-      vmState = (await renewSession(this.site, r.cookies, r.cookies_exp, { fetchImpl: this.fetchImpl, wakeVm: false }).catch(() => null))?.vmState || vmState
+      const second = await renewSession(this.site, r.cookies, r.exp, { fetchImpl: this.fetchImpl, wakeVm: false }).catch(() => null)
+      if (second) {
+        if (second.cookies) {
+          this.onCookies(account.id, second.cookies, second.cookies_exp || {}, second.vm || r.vm, account.generation)
+          await this.pushCookies({ ...account, cookies: second.cookies, cookies_exp: second.cookies_exp || {} }).catch(() => {})
+        }
+        vmState = second.vmState || vmState
+      }
     }
     return { vmState }
   }
 
-  // Opens a spare chat page ahead of the next new conversation. A conversation that already
+  // Opens a spare chat page ahead of the next new conversation.
   // Opens the account's page and lets it connect to the VM ahead of the first message.
   warm(account) {
-    return this.home(account).then(() => true)
+    return this.withAccountLock(account.id, () => this.home(account).then(() => true))
   }
 
   // A sign-in counts once the account has answered a short message, in a thread of its own.
@@ -889,14 +1123,21 @@ export class Muse {
   // Yields text deltas for one conversation on the named account. prompt is {full, last}: last
   // is sent only when the conversation continues and the page can go back to its thread.
   // timing, when given, gets tabMs (getting the page ready) and firstMs (send → first text).
-  async *chat(account, prompt, { conversation = "", continuing = false, signal, timing = {}, expectTools = false } = {}) {
-    const t0 = Date.now()
-    timing.how = await this.home(account)
-    const a = this.accounts.get(account.id)
-    const page = a.home.page
+  async *chat(account, prompt, { conversation = "", continuing = false, prefixKey = "", nextPrefixKey = "", signal, timing = {}, expectTools = false } = {}) {
+    const release = await this.acquireLock(account.id)
+    this.activeChats++
+    let a = null
+    let page = null
     try {
+      if (signal?.aborted) return
+      const t0 = Date.now()
+      timing.how = await this.home(account)
+      if (signal?.aborted) return
+      a = this.accounts.get(account.id)
+      page = a?.home?.page
+      if (!page || page.closed) throw new GenerationError("浏览器页面连接已断开")
       await page.send("Page.bringToFront").catch(() => {})
-      const { how, continues } = await this.thread(a, page, conversation, continuing)
+      const { how, continues } = await this.thread(a, page, conversation, continuing, prefixKey)
       timing.how += `+${how}`
       const text = continues && prompt.last ? prompt.last : prompt.full
       timing.sent = text === prompt.full ? "full" : "last"
@@ -932,9 +1173,17 @@ export class Muse {
         const extra = await this.replyMedia(page, media)
         if (extra) last = [last, extra].filter(Boolean).join("\n\n")
       }
+      const onAbort = async () => {
+        await page.js(STOP_JS).catch(() => {})
+        if (conversation) this.deleteThread(a, conversation)
+      }
       while (Date.now() < firstBy) {
-        if (signal?.aborted) return
-        await sleep(60)
+        if (signal?.aborted) {
+          await onAbort()
+          return
+        }
+        if (page.closed) throw new GenerationError("浏览器页面连接已断开")
+        await sleep(120)
         const polled = await this.poll(page)
         const { cnt, txt } = polled
         takeMedia(polled)
@@ -946,12 +1195,12 @@ export class Muse {
             const notice = String((await page.js(NOTICE_JS).catch(() => "")) || "")
             if (QUOTA_SPENT.test(notice)) {
               // the notice may stay on the page; a spent account opens a clean one when it is used again
-              await this.closeHome(a)
+              await this._closeHome(a)
               throw new QuotaError("muse.ai 说这个账号的使用额度用完了")
             }
           }
           if (Date.now() - sentAt > 14_000) {
-            const tail = String((await page.js("document.body.innerText.slice(-500)").catch(() => "")) || "")
+            const tail = String((await page.js(NON_BUBBLE_TEXT_JS).catch(() => "")) || "").slice(-1500)
             if (STUCK.test(tail)) throw new GenerationError("云端 VM 连接超时（页面一直显示正在发送或正在连接）")
           }
           continue
@@ -964,7 +1213,6 @@ export class Muse {
             changedAt = Date.now()
             got = true
             timing.firstMs = Date.now() - sentAt
-            await this.remember(a, page, conversation)
             yield delta
             break
           }
@@ -978,7 +1226,7 @@ export class Muse {
         }
       }
       if (!got) {
-        const body = String((await page.js("document.body.innerText").catch(() => "")) || "")
+        const body = String((await page.js(NON_BUBBLE_TEXT_JS).catch(() => "")) || "")
         if (PROMPT_TOO_LONG.test(body)) throw new PromptTooLongError("muse.ai 拒收了这条消息：内容过长")
         if (WARMING.test(body)) throw new GenerationError("muse.ai 这个账号的虚拟机还在预热，没有回答")
         throw new GenerationError("等待助手首字响应超时")
@@ -986,8 +1234,12 @@ export class Muse {
       const quiet = expectTools ? this.quietMs : this.shortQuietMs
       let wasStop = null
       while (Date.now() < deadline) {
-        if (signal?.aborted) return
-        await sleep(60)
+        if (signal?.aborted) {
+          await onAbort()
+          return
+        }
+        if (page.closed) throw new GenerationError("浏览器页面连接已断开")
+        await sleep(120)
         const polled = await this.poll(page)
         const { txt, stop } = polled
         takeMedia(polled)
@@ -1006,7 +1258,7 @@ export class Muse {
           changedAt = Date.now()
         } else if (!waitingMedia && (txt || media.length) && Date.now() - changedAt >= (stop ? this.stopQuietMs : quiet)) {
           await appendMedia()
-          await this.remember(a, page, conversation)
+          await this.remember(a, page, conversation, nextPrefixKey)
           const tail = flush()
           if (tail) yield tail
           return
@@ -1016,8 +1268,11 @@ export class Muse {
     } catch (err) {
       // A failed turn can leave the kept page disconnected from its VM while textarea stays in the DOM;
       // drop it so the next request opens a fresh page. PromptTooLongError means the page itself is healthy.
-      if (!(err instanceof PromptTooLongError)) await this.closeHome(a).catch(() => {})
+      if (a && !(err instanceof PromptTooLongError)) await this._closeHome(a).catch(() => {})
       throw err
+    } finally {
+      this.activeChats--
+      release()
     }
   }
 }

@@ -2,6 +2,8 @@
 // muse.ai and is skipped when no such browser is installed. Runs under `node --test` and `bun test`.
 import { after, before, describe, test } from "node:test"
 import assert from "node:assert/strict"
+import http from "node:http"
+import net from "node:net"
 import { mkdtempSync, rmSync, statSync } from "node:fs"
 import { readFileSync } from "node:fs"
 import os from "node:os"
@@ -21,7 +23,13 @@ import { goodCookies, startFakeMuse } from "./fake-muse.mjs"
 
 describe("pure parts", () => {
   test("prompt: a lone user message goes as is; history becomes labelled blocks", () => {
-    assert.deepEqual(buildPrompt([{ role: "user", content: "hi" }]), { full: "hi", last: "hi", turns: 1 })
+    const solo = buildPrompt([{ role: "user", content: "hi" }])
+    assert.equal(solo.full, "hi")
+    assert.equal(solo.last, "hi")
+    assert.equal(solo.turns, 1)
+    assert.equal(solo.prefixKey, "")
+    assert.equal(typeof solo.nextPrefixKey, "string")
+    assert.ok(solo.nextPrefixKey.length > 0)
     const p = buildPrompt([
       { role: "system", content: "be brief" },
       { role: "user", content: [{ type: "text", text: "a" }] },
@@ -31,6 +39,9 @@ describe("pure parts", () => {
     assert.equal(p.full, "背景与任务设定：\nbe brief\n\n用户：\na\n\n助手：\nb\n\n用户：\nc")
     assert.equal(p.last, "c")
     assert.equal(p.turns, 3)
+    assert.ok(p.prefixKey.length > 0)
+    assert.ok(p.nextPrefixKey.length > 0)
+    assert.notEqual(p.prefixKey, p.nextPrefixKey)
     assert.throws(() => buildPrompt([]))
     const shot = buildPrompt([{ role: "user", content: [{ type: "input_text", text: "看这张图" }, { type: "image_url", image_url: { url: "data:," } }] }])
     assert.equal(shot.full, "看这张图[图片]")
@@ -232,11 +243,32 @@ describe("pure parts", () => {
     assert.equal(redact("https://x.test/a?token=abc&ok=1"), "https://x.test/a?token=***&ok=1")
     assert.equal(redact("hatch_sess=abc; Path=/"), "hatch_sess=***; Path=/")
   })
-  test("cookies: Set-Cookie parsing and expiry", () => {
-    const { cookies, exp } = parseSetCookies(["hatch_vml=v; Max-Age=100; HttpOnly", "a=b; Expires=Thu, 01 Jan 2099 00:00:00 GMT"], 1_000_000)
-    assert.deepEqual(cookies, { hatch_vml: "v", a: "b" })
+  test("cookies: Set-Cookie parsing, deletions, and expiry", async () => {
+    const { cookies, exp } = parseSetCookies([
+      "hatch_vml=v; Max-Age=100; HttpOnly",
+      "a=b; Expires=Thu, 01 Jan 2099 00:00:00 GMT",
+      "gone1=",
+      "gone2=x; Max-Age=0",
+      "gone3=x; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+    ], 1_000_000)
+    assert.deepEqual(cookies, { hatch_vml: "v", a: "b", gone1: null, gone2: null, gone3: null })
     assert.equal(exp.hatch_vml, 1100)
+    assert.equal(exp.gone1, 0)
+    assert.equal(exp.gone2, 0)
+    assert.equal(exp.gone3, 0)
     assert.equal(expiryMs(exp), 1_100_000)
+
+    const res = {
+      status: 200,
+      headers: { getSetCookie: () => ["gone1=; Path=/", "gone2=x; Max-Age=0"] },
+      json: async () => ({ status: "assigned", vm_id: "vm-1", vm_state: "RUNNING" }),
+    }
+    const r = await renewSession("https://muse.ai", { hatch_sess: "ok", gone1: "old", gone2: "old" }, { gone1: 9999999999, gone2: 9999999999 }, { fetchImpl: async () => res, wakeVm: false })
+    assert.equal(r.cookies.hatch_sess, "ok")
+    assert.equal("gone1" in r.cookies, false)
+    assert.equal("gone2" in r.cookies, false)
+    assert.equal("gone1" in r.cookies_exp, false)
+    assert.equal("gone2" in r.cookies_exp, false)
   })
 
   test("account label: a name muse.ai sends, otherwise the sign-in time; version matches the package", () => {
@@ -355,7 +387,14 @@ describe("pure parts", () => {
     const seen = []
     const port = await freePort()
     const logins = { start: (browser) => { seen.push(browser); return "login-1" }, status: () => null }
-    const server = createServer({ muse: {}, logins, store: { get: () => null }, key: "k", port })
+    const server = createServer({
+      muse: {},
+      logins,
+      store: { get: () => null },
+      key: "k",
+      port,
+      allowBrowser: (b) => b === "C:\\Edge\\msedge.exe",
+    })
     await new Promise((r) => server.listen(port, "127.0.0.1", r))
     try {
       const post = (body) => fetch(`http://127.0.0.1:${port}/v1/login`, {
@@ -371,6 +410,134 @@ describe("pure parts", () => {
       server.closeAllConnections?.()
       await new Promise((r) => server.close(r))
     }
+  })
+
+  test("server security & protocol: host check, browser whitelist, malformed URL, non-object JSON, abort guard", async () => {
+    const port = await freePort()
+    const closedTabs = []
+    const logins = { start: () => "login-bad", status: () => null }
+    const mockMuse = {
+      async *chat(_acct, _prompt, { signal }) {
+        yield "partial text\n"
+        await new Promise((r) => setTimeout(r, 120))
+        if (signal?.aborted) return
+        yield '{"name":"shell","arguments":{}}'
+      },
+      async closeTab(id, session) { closedTabs.push([id, session]) },
+      hasThread: () => false,
+    }
+    const server = createServer({
+      muse: mockMuse,
+      logins,
+      store: { get: (id) => (id === "a1" ? { id: "a1", cookies: {}, cookies_exp: {} } : null), count: () => 1, handles: () => ["a1"] },
+      key: "k",
+      port,
+    })
+    await new Promise((r) => server.listen(port, "127.0.0.1", r))
+    try {
+      // 1) DNS rebinding Host header rejected with 421 host_not_allowed
+      const hostRes = await new Promise((resolve, reject) => {
+        const req = http.request({ host: "127.0.0.1", port, path: "/v1/health", headers: { host: "evil.example:18611" } }, (res) => {
+          let data = ""
+          res.on("data", (c) => { data += c })
+          res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(data) }))
+        })
+        req.on("error", reject)
+        req.end()
+      })
+      assert.equal(hostRes.status, 421)
+      assert.equal(hostRes.body.error.code, "host_not_allowed")
+
+      // 2) POST /v1/login rejects arbitrary browser path with 400
+      const badBrowser = await fetch(`http://127.0.0.1:${port}/v1/login`, {
+        method: "POST",
+        headers: { authorization: "Bearer k", "content-type": "application/json" },
+        body: JSON.stringify({ browser: "/bin/sh" }),
+      })
+      assert.equal(badBrowser.status, 400)
+      assert.equal((await badBrowser.json()).error.code, "invalid_browser")
+
+      // 3) Malformed req.url returns 400 cleanly
+      const badUrlRaw = await new Promise((resolve, reject) => {
+        const sock = net.connect(port, "127.0.0.1", () => {
+          sock.write("GET http://[invalid HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        })
+        let data = ""
+        sock.on("data", (c) => { data += c })
+        sock.on("end", () => resolve(data))
+        sock.on("error", reject)
+      })
+      assert.match(badUrlRaw, /^HTTP\/1\.1 400 /)
+
+      // 4) Non-object JSON body returns 400
+      for (const raw of ["null", "[]", '"str"', "123"]) {
+        const r = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+          method: "POST",
+          headers: { authorization: "Bearer k", "content-type": "application/json", "x-muse-account": "a1" },
+          body: raw,
+        })
+        assert.equal(r.status, 400, `expected 400 for body ${raw}`)
+        assert.equal((await r.json()).error.code, "invalid_json_object")
+      }
+
+      // 5) Client abort mid-stream closes tab and does not emit [DONE] or run requiredTool repair
+      await new Promise((resolve, reject) => {
+        const payload = JSON.stringify({
+          stream: true,
+          tool_choice: "required",
+          tools: [{ type: "function", function: { name: "shell", parameters: { type: "object" } } }],
+          messages: [{ role: "user", content: "hi" }],
+        })
+        const req = http.request({
+          host: "127.0.0.1",
+          port,
+          method: "POST",
+          path: "/v1/chat/completions",
+          headers: {
+            authorization: "Bearer k",
+            "content-type": "application/json",
+            "content-length": Buffer.byteLength(payload),
+            "x-muse-account": "a1",
+            "x-magpie-session": "abort-unit",
+          },
+        })
+        req.on("error", () => resolve())
+        req.on("response", (res) => {
+          res.on("error", () => resolve())
+          res.on("data", () => {})
+          res.on("end", resolve)
+        })
+        req.write(payload)
+        req.end()
+        setTimeout(() => req.destroy(), 30)
+      })
+      await new Promise((r) => setTimeout(r, 200))
+      assert.deepEqual(closedTabs, [["a1", "abort-unit"]])
+    } finally {
+      server.closeAllConnections?.()
+      await new Promise((r) => server.close(r))
+    }
+  })
+
+  test("Muse closeAccount does not start Chrome when browser is not running", async () => {
+    const muse = new Muse({})
+    let startCalls = 0
+    muse.start = async () => { startCalls++; throw new Error("should not start") }
+    muse.accounts.set("a", { id: "a", contextId: "ctx-1", home: null, threads: new Map([["s1", "/thread/1"]]), threadKeys: new Map([["s1", "k1"]]), lock: Promise.resolve() })
+    await muse.closeAccount("a")
+    assert.equal(startCalls, 0)
+    assert.equal(muse.accounts.get("a").contextId, null)
+    assert.equal(muse.accounts.get("a").threads.size, 0)
+  })
+
+  test("Muse thread map is LRU-capped at 200 entries", () => {
+    const muse = new Muse({})
+    const a = muse.acct("cap")
+    for (let i = 0; i < 220; i++) muse.touchThread(a, `s${i}`, `/thread/${i}`, `k${i}`)
+    assert.equal(a.threads.size, 200)
+    assert.equal(a.threadKeys.size, 200)
+    assert.equal(a.threads.has("s0"), false)
+    assert.equal(a.threads.has("s219"), true)
   })
 })
 
@@ -575,6 +742,95 @@ describe("engine against a fake muse.ai in a real browser", { skip: executable ?
     assert.equal(await sse(r3), "回到一")
     assert.equal(fake.state.prompts.at(-1), "REPLY:回到一")
     assert.equal(fake.state.pageLoads, loads)
+  })
+
+  test("history edit, sub-chat session reuse, or account switch forces a fresh thread instead of cross-talk (#20)", async () => {
+    const turn1 = [{ role: "user", content: "REPLY:原话一" }]
+    assert.equal(await sse(await call("/v1/chat/completions", { session: "iso-1", body: { messages: turn1 } })), "原话一")
+    const thread1 = muse.accounts.get(good).threads.get("iso-1")
+    assert.ok(thread1)
+
+    // Matching history continues on the same thread and sends only the last turn.
+    const turn2 = [...turn1, { role: "assistant", content: "原话一" }, { role: "user", content: "REPLY:原话二" }]
+    assert.equal(await sse(await call("/v1/chat/completions", { session: "iso-1", body: { messages: turn2 } })), "原话二")
+    assert.equal(fake.state.prompts.at(-1), "REPLY:原话二")
+    assert.equal(muse.accounts.get(good).threads.get("iso-1"), thread1)
+
+    // Edited/branched history with the same session ID must NOT continue thread1.
+    const branched = [{ role: "user", content: "REPLY:分叉一" }, { role: "assistant", content: "分叉一" }, { role: "user", content: "REPLY:分叉二" }]
+    assert.equal(await sse(await call("/v1/chat/completions", { session: "iso-1", body: { messages: branched } })), "分叉一")
+    assert.match(fake.state.prompts.at(-1), /REPLY:分叉一[\s\S]*REPLY:分叉二/)
+    const thread2 = muse.accounts.get(good).threads.get("iso-1")
+    assert.notEqual(thread2, thread1)
+
+    // Sub-chat reusing the same session ID with a single user turn starts a new thread.
+    assert.equal(await sse(await call("/v1/chat/completions", { session: "iso-1", body: { messages: [{ role: "user", content: "REPLY:子对话" }] } })), "子对话")
+    assert.equal(fake.state.prompts.at(-1), "REPLY:子对话")
+    const thread3 = muse.accounts.get(good).threads.get("iso-1")
+    assert.notEqual(thread3, thread2)
+
+    // Account switch A -> B -> A with same session ID keeps each account's thread isolated.
+    const other = store.add(goodCookies(), {}).handle
+    assert.equal(await sse(await call("/v1/chat/completions", { account: other, session: "iso-1", body: { messages: [{ role: "user", content: "REPLY:B一" }, { role: "assistant", content: "B一" }, { role: "user", content: "REPLY:B二" }] } })), "B一")
+    assert.match(fake.state.prompts.at(-1), /REPLY:B一[\s\S]*REPLY:B二/)
+    assert.equal(muse.accounts.get(good).threads.get("iso-1"), thread3)
+    assert.notEqual(muse.accounts.get(other).threads.get("iso-1"), thread3)
+    await muse.closeAccount(other)
+  })
+
+  test("client abort stops generation and clears thread mapping without polluting retries", async () => {
+    const ac = new AbortController()
+    const aborted = fetch(`${base}/v1/chat/completions`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${key}`,
+        "content-type": "application/json",
+        "x-muse-account": good,
+        "x-muse-session": "abort-e2e",
+      },
+      body: JSON.stringify({ messages: [{ role: "user", content: "REPLY:会被中断的长回复 DELAY:2000" }] }),
+      signal: ac.signal,
+    }).then(async (r) => { await r.text() }).catch(() => {})
+    await new Promise((r) => setTimeout(r, 350))
+    ac.abort()
+    await aborted
+    await new Promise((r) => setTimeout(r, 300))
+    assert.equal(muse.accounts.get(good).threads.has("abort-e2e"), false)
+    const retry = await call("/v1/chat/completions", { session: "abort-e2e", body: { messages: [{ role: "user", content: "REPLY:中断后重试" }] } })
+    assert.equal(retry.status, 200)
+    assert.equal(await sse(retry), "中断后重试")
+  })
+
+  test("chat bubbles mentioning Connecting... or maximum context do not trigger false 413 or hang", async () => {
+    const r1 = await call("/v1/chat/completions", {
+      session: "bubble-words",
+      body: { stream: false, messages: [{ role: "user", content: "ECHO:Connecting... maximum context length exceeded 正在连接" }] },
+    })
+    assert.equal(r1.status, 200)
+    const b1 = await r1.json()
+    assert.match(b1.choices[0].message.content, /Connecting\.\.\. maximum context/)
+
+    // Follow-up turn on the same page with those bubbles present still passes READY_JS/NEEDS_NAV_JS.
+    const r2 = await call("/v1/chat/completions", {
+      session: "bubble-words",
+      body: { stream: false, messages: [{ role: "user", content: "ECHO:Connecting... maximum context length exceeded 正在连接" }, { role: "assistant", content: b1.choices[0].message.content }, { role: "user", content: "REPLY:没卡住" }] },
+    })
+    assert.equal(r2.status, 200)
+    assert.equal((await r2.json()).choices[0].message.content, "没卡住")
+
+    // On timeout, bubble text mentioning "maximum context" must not become a false 413 PromptTooLongError.
+    const wasFirst = muse.firstTokenMs
+    muse.firstTokenMs = 800
+    try {
+      const r3 = await call("/v1/chat/completions", {
+        session: "bubble-timeout",
+        body: { stream: false, messages: [{ role: "user", content: "SILENT: maximum context length exceeded" }] },
+      })
+      assert.equal(r3.status, 503)
+      assert.match((await r3.json()).error.message, /首字响应超时/)
+    } finally {
+      muse.firstTokenMs = wasFirst
+    }
   })
 
   test("non-streaming requests get one JSON answer", async () => {

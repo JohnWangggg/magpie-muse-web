@@ -20,7 +20,7 @@ const STALE_MS = 30 * DAY
 export function appBundle(executable) {
   const file = String(executable || "")
   const marker = `${path.sep}Contents${path.sep}MacOS${path.sep}`
-  const at = file.indexOf(marker)
+  const at = file.lastIndexOf(marker)
   if (at < 0) return null
   const bundle = file.slice(0, at)
   return bundle.endsWith(".app") ? bundle : null

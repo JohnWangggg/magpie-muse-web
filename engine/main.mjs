@@ -8,26 +8,41 @@ import path from "node:path"
 import { findBrowser } from "./browser.mjs"
 import { Logins } from "./login.mjs"
 import { AuthError, Muse, QuotaError, redact } from "./muse.mjs"
-import { proxiedFetch, resolveProxy } from "./net.mjs"
+import { proxiedFetch, resolveProxy, withLoopbackNoProxy } from "./net.mjs"
 import { watchParent } from "./parent.mjs"
 import { dataDir, engineKey, enginePort } from "./paths.mjs"
 import { createServer, VERSION } from "./server.mjs"
 import { Store } from "./store.mjs"
 
 const env = process.env
+const noProxyEnv = withLoopbackNoProxy(env)
+for (const k of ["NO_PROXY", "no_proxy"]) {
+  if (noProxyEnv[k] !== undefined) process.env[k] = noProxyEnv[k]
+}
 const dir = dataDir(env)
-mkdirSync(dir, { recursive: true })
+mkdirSync(dir, { recursive: true, mode: 0o700 })
 const logFile = path.join(dir, "engine.log")
 
 function log(line) {
   process.stderr.write(line + "\n")
   try {
     if (statSync(logFile, { throwIfNoEntry: false })?.size > 5 << 20) renameSync(logFile, `${logFile}.1`)
-    appendFileSync(logFile, line + "\n")
+    appendFileSync(logFile, line + "\n", { mode: 0o600 })
   } catch {}
 }
 
-const masked = (url) => String(url).replace(/\/\/[^@/]+@/, "//***@")
+const masked = (url) => {
+  const s = String(url)
+  try {
+    const u = new URL(s)
+    if (u.username || u.password) {
+      u.username = "***"
+      u.password = ""
+      return u.toString().replace(/\/$/, "")
+    }
+  } catch {}
+  return s.replace(/\/\/[^/]*@/, "//***@")
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 // A new account's VM can still be warming when the test message goes out. Retry that, but not
@@ -52,7 +67,8 @@ const proxy = resolveProxy(env)
 const fetchImpl = proxiedFetch(proxy)
 const executable = findBrowser(env)
 const mode = ["headless", "hidden", "show"].includes(env.MUSE_WEB_BROWSER) ? env.MUSE_WEB_BROWSER : "headless"
-const idleMs = (Number(env.MUSE_WEB_IDLE_MIN) || 60) * 60_000
+const rawIdle = Number(env.MUSE_WEB_IDLE_MIN)
+const idleMs = (Number.isFinite(rawIdle) && rawIdle > 0 ? rawIdle : 60) * 60_000
 const prewarm = env.MUSE_WEB_PREWARM !== "0"
 const verifyLogin = env.MUSE_WEB_VERIFY_LOGIN !== "0"
 
@@ -66,7 +82,7 @@ const muse = new Muse({
   hidden: mode === "hidden",
   proxy,
   fetchImpl,
-  onCookies: (id, cookies, exp, vm) => store.update(id, cookies, exp, vm),
+  onCookies: (id, cookies, exp, vm, gen) => store.update(id, cookies, exp, vm, gen),
   onLost: (why) => log(`${new Date().toTimeString().slice(0, 8)} browser lost (${why}) — a new one starts with the next request`),
 })
 const logins = new Logins({
@@ -144,6 +160,8 @@ const server = createServer({
   port,
   site,
   log,
+  allowedHosts: env.MUSE_WEB_ALLOWED_HOSTS || "",
+  waitHeartbeat: env.MUSE_WEB_WAIT_HEARTBEAT === "1",
   onActivity: () => { lastUse = Date.now() },
   readUsage,
   onShutdown: () => shutdown("asked to stop"),
@@ -170,7 +188,7 @@ setInterval(async () => {
 
 // The browser is the heavy part; let it go when nobody has used the engine for a while.
 setInterval(() => {
-  if (muse.started && Date.now() - lastUse > idleMs) {
+  if (muse.started && !muse.isBusy?.() && Date.now() - lastUse > idleMs) {
     log(`${new Date().toTimeString().slice(0, 8)} idle — browser closed until the next request`)
     muse.stop()
   }
@@ -178,7 +196,7 @@ setInterval(() => {
 
 server.on("error", async (err) => {
   if (err.code === "EADDRINUSE") {
-    const other = await fetch(`http://127.0.0.1:${port}/v1/health`).then((r) => r.json()).catch(() => null)
+    const other = await fetch(`http://127.0.0.1:${port}/v1/health`, { signal: AbortSignal.timeout(3000) }).then((r) => r.json()).catch(() => null)
     if (other?.engine === "muse-web") {
       log(`another muse-web engine already serves port ${port}; leaving it running`)
       process.exit(0)
@@ -198,7 +216,10 @@ server.listen(port, "127.0.0.1", () => {
   if (prewarm && executable) warm(store.handles())
 })
 
+let stopping = false
 async function shutdown(why) {
+  if (stopping) return
+  stopping = true
   log(`${new Date().toTimeString().slice(0, 8)} engine stopping (${why})`)
   logins.stopAll()
   await muse.stop().catch(() => {})

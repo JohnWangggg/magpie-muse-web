@@ -3,6 +3,7 @@
 import { execFileSync } from "node:child_process"
 
 const ENV_NAMES = ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"]
+const LOOPBACK_NO_PROXY = ["127.0.0.1", "localhost", "::1", "[::1]"]
 
 // Chrome reads --proxy-server as host:port after the scheme and rejects a trailing slash
 // (ERR_NO_SUPPORTED_PROXIES). A proxy URL has no path, so drop trailing slashes here, once.
@@ -13,12 +14,80 @@ function asUrl(value) {
   return url.replace(/\/+$/, "")
 }
 
+function formatProxyHost(host) {
+  return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host
+}
+
+function splitNoProxy(env = {}) {
+  const out = []
+  for (const raw of [env.NO_PROXY, env.no_proxy]) {
+    if (!raw) continue
+    for (const part of String(raw).split(",")) {
+      const entry = part.trim()
+      if (entry) out.push(entry)
+    }
+  }
+  return out
+}
+
+export function withLoopbackNoProxy(env = process.env) {
+  const seen = new Set()
+  const entries = []
+  for (const entry of [...splitNoProxy(env), ...LOOPBACK_NO_PROXY]) {
+    const key = entry.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    entries.push(entry)
+  }
+  const value = entries.join(",")
+  return { ...env, NO_PROXY: value, no_proxy: value }
+}
+
+function parseNoProxyEntry(entry) {
+  if (entry.startsWith("[")) {
+    const m = entry.match(/^\[([^\]]+)\](?::(\d+))?$/)
+    if (!m) return null
+    return { host: m[1].toLowerCase(), port: m[2] || "" }
+  }
+  const firstColon = entry.indexOf(":")
+  if (firstColon >= 0 && entry.indexOf(":", firstColon + 1) >= 0) {
+    return { host: entry.toLowerCase(), port: "" }
+  }
+  if (firstColon >= 0) {
+    return { host: entry.slice(0, firstColon).toLowerCase(), port: entry.slice(firstColon + 1) }
+  }
+  return { host: entry.toLowerCase(), port: "" }
+}
+
+export function shouldBypassProxy(url, env = process.env) {
+  let parsed
+  try {
+    const raw = typeof url === "string" || url instanceof URL ? url : url?.url
+    parsed = url instanceof URL ? url : new URL(String(raw))
+  } catch {
+    return false
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "")
+  if (host === "127.0.0.1" || host === "localhost" || host === "::1") return true
+  const urlPort = parsed.port || (parsed.protocol === "https:" || parsed.protocol === "wss:" ? "443" : parsed.protocol === "http:" || parsed.protocol === "ws:" ? "80" : "")
+  for (const entry of splitNoProxy(env)) {
+    if (entry === "*") return true
+    const rule = parseNoProxyEntry(entry)
+    if (!rule) continue
+    if (rule.port && rule.port !== urlPort) continue
+    const clean = rule.host.replace(/^\*\./, "").replace(/^\.+/, "").replace(/^\[|\]$/g, "")
+    if (!clean) continue
+    if (host === clean || host.endsWith(`.${clean}`)) return true
+  }
+  return false
+}
+
 export function parseScutil(out) {
   const get = (k) => (String(out).match(new RegExp(`\\b${k}\\s*:\\s*(\\S+)`)) || [])[1]
   for (const kind of ["HTTPS", "HTTP"]) {
-    if (get(`${kind}Enable`) === "1" && get(`${kind}Proxy`)) return `http://${get(`${kind}Proxy`)}:${get(`${kind}Port`) || 80}`
+    if (get(`${kind}Enable`) === "1" && get(`${kind}Proxy`)) return `http://${formatProxyHost(get(`${kind}Proxy`))}:${get(`${kind}Port`) || 80}`
   }
-  if (get("SOCKSEnable") === "1" && get("SOCKSProxy")) return `socks5://${get("SOCKSProxy")}:${get("SOCKSPort") || 1080}`
+  if (get("SOCKSEnable") === "1" && get("SOCKSProxy")) return `socks5://${formatProxyHost(get("SOCKSProxy"))}:${get("SOCKSPort") || 1080}`
   return ""
 }
 
@@ -52,7 +121,7 @@ export function systemProxy(platform = process.platform, run = execFileSync) {
 // Returns "direct" or a proxy URL.
 export function resolveProxy(env = process.env, platform = process.platform, run = execFileSync) {
   const own = String(env.MUSE_WEB_PROXY || "").trim()
-  if (own) return own === "direct" ? "direct" : asUrl(own)
+  if (own) return own.toLowerCase() === "direct" ? "direct" : asUrl(own)
   for (const name of ENV_NAMES) {
     const v = asUrl(env[name])
     if (v) return v
@@ -62,7 +131,11 @@ export function resolveProxy(env = process.env, platform = process.platform, run
 
 // fetch that goes through the same proxy. Bun takes it per request; Node reads it from the
 // environment when started with NODE_USE_ENV_PROXY=1 (the plugin starts the engine that way).
-export function proxiedFetch(proxy, base = globalThis.fetch) {
-  if (!proxy || proxy === "direct" || typeof globalThis.Bun === "undefined") return base
-  return (url, init = {}) => base(url, { ...init, proxy })
+export function proxiedFetch(proxy, env = process.env, base = globalThis.fetch, { isBun = typeof globalThis.Bun !== "undefined" } = {}) {
+  if (typeof env === "function") {
+    base = env
+    env = process.env
+  }
+  if (!proxy || proxy === "direct" || !isBun) return base
+  return (url, init = {}) => (shouldBypassProxy(url, env) ? base(url, init) : base(url, { ...init, proxy }))
 }

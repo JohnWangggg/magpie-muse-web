@@ -19,7 +19,7 @@ export function enginePort(env = process.env) {
 
 // Owner-only where the platform has modes; Windows keeps the user profile's own ACL.
 export function writePrivate(file, contents) {
-  mkdirSync(path.dirname(file), { recursive: true })
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   const tmp = `${file}.${process.pid}.tmp`
   writeFileSync(tmp, contents, { mode: 0o600 })
   try { chmodSync(tmp, 0o600) } catch {}
@@ -28,7 +28,7 @@ export function writePrivate(file, contents) {
 
 export function engineKey(dir) {
   const file = path.join(dir, "engine.key")
-  mkdirSync(dir, { recursive: true })
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
   for (let i = 0; i < 20; i++) {
     if (existsSync(file)) {
       const key = readFileSync(file, "utf8").trim()
@@ -41,8 +41,11 @@ export function engineKey(dir) {
       const key = randomBytes(24).toString("hex")
       // "wx" makes creation exclusive: two engines starting together cannot each install a key.
       const fd = openSync(file, "wx", 0o600)
-      writeSync(fd, key + "\n")
-      closeSync(fd)
+      try {
+        writeSync(fd, key + "\n")
+      } finally {
+        closeSync(fd)
+      }
       try { chmodSync(file, 0o600) } catch {}
       return key
     } catch (err) {
