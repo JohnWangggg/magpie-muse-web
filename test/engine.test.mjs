@@ -594,6 +594,20 @@ describe("engine against a fake muse.ai in a real browser", { skip: executable ?
     return out
   }
 
+  test("Chrome restores a mixed host-only and domain session in one batch", async () => {
+    const { browser } = await muse.start()
+    const { browserContextId } = await browser.send("Target.createBrowserContext")
+    try {
+      const source = new Muse({ site: "https://example.org" })
+      await source.setCookies(browser, browserContextId, { "__Host-test": "a", regular: "b" }, {})
+      const { cookies } = await browser.send("Storage.getCookies", { browserContextId })
+      assert.equal(cookies.find(c => c.name === "__Host-test")?.domain, "example.org")
+      assert.equal(cookies.find(c => c.name === "regular")?.domain, ".example.org")
+    } finally {
+      await browser.send("Target.disposeBrowserContext", { browserContextId })
+    }
+  })
+
   test("health needs no key; everything else does", async () => {
     const h = await (await fetch(`${base}/v1/health`)).json()
     assert.equal(h.engine, "muse-web")

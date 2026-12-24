@@ -30,6 +30,15 @@ function splitNoProxy(env = {}) {
   return out
 }
 
+export function buildEngineEnv(baseEnv = process.env, { visible = false, parentPid = process.pid } = {}) {
+  const env = withLoopbackNoProxy(baseEnv)
+  if (String(baseEnv.MUSE_WEB_PROXY || "").trim().toLowerCase() !== "direct") env.NODE_USE_ENV_PROXY = "1"
+  else delete env.NODE_USE_ENV_PROXY
+  if (!String(baseEnv.MUSE_WEB_BROWSER || "").trim() && visible) env.MUSE_WEB_BROWSER = "show"
+  env.MUSE_WEB_PARENT_PID = String(parentPid)
+  return env
+}
+
 export function withLoopbackNoProxy(env = process.env) {
   const seen = new Set()
   const entries = []

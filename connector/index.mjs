@@ -259,6 +259,8 @@ export const MuseWebConnectorPlugin = async (input, options) => {
           ...(text(body.plan) ? { plan: text(body.plan) } : {}),
           ...(text(body.user) ? { user: text(body.user) } : {}),
           ...(text(body.until) ? { until: text(body.until) } : {}),
+          ...(text(body.asOf) ? { asOf: text(body.asOf) } : {}),
+          ...(typeof body.stale === "boolean" ? { stale: body.stale } : {}),
         }
         const windows = structured(body.windows)
         if (windows.length) return { ...card, windows, signIn: "kept" }

@@ -12,6 +12,21 @@ import { appBundle } from "../engine/macos-app.mjs"
 import { parseScutil, proxiedFetch, shouldBypassProxy, withLoopbackNoProxy } from "../engine/net.mjs"
 import { engineKey, writePrivate } from "../engine/paths.mjs"
 import { Store } from "../engine/store.mjs"
+import { Muse } from "../engine/muse.mjs"
+
+test("host-only cookies keep their secure URL without invalidating the session batch", async () => {
+  const batches = []
+  const browser = { send: async (_, { cookies }) => batches.push(cookies) }
+  const fixture = { regular: "a", "__Host-demo": "b", "__Secure-demo": "c" }
+  await new Muse({ site: "https://example.org" }).setCookies(browser, "test", fixture, {})
+  const [ordinary, host, secure] = batches[0]
+  assert.equal(ordinary.domain, ".example.org")
+  assert.equal(host.url, "https://example.org/")
+  assert.ok(!("domain" in host) && host.secure && host.path === "/")
+  assert.equal(secure.secure, true)
+  await new Muse({ site: "http://localhost" }).setCookies(browser, "test", fixture, {})
+  assert.deepEqual(batches[1].map(c => c.name), ["regular"])
+})
 
 function makeFakeWS() {
   const listeners = new Map()
@@ -307,13 +322,9 @@ test("paths: creates directories with mode 0700 and engineKey file with 0600", {
 })
 
 test("macos-app: appBundle handles .app and Contents/MacOS in parent directories", () => {
-  assert.equal(
-    appBundle("/Users/foo.app.backup/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-    "/Users/foo.app.backup/Applications/Google Chrome.app",
-  )
-  assert.equal(
-    appBundle("/Users/foo.app/Contents/MacOS/Applications/Chromium.app/Contents/MacOS/Chromium"),
-    "/Users/foo.app/Contents/MacOS/Applications/Chromium.app",
-  )
-  assert.equal(appBundle("/Users/foo.app/bar/not-an-app/Contents/MacOS/bin"), null)
+  const chrome = path.normalize("/Users/foo.app.backup/Applications/Google Chrome.app")
+  const chromium = path.normalize("/Users/foo.app/Contents/MacOS/Applications/Chromium.app")
+  assert.equal(appBundle(path.join(chrome, "Contents", "MacOS", "Google Chrome")), chrome)
+  assert.equal(appBundle(path.join(chromium, "Contents", "MacOS", "Chromium")), chromium)
+  assert.equal(appBundle(path.normalize("/Users/foo.app/bar/not-an-app/Contents/MacOS/bin")), null)
 })

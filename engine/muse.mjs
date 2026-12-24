@@ -483,7 +483,8 @@ export class Muse {
   }
 
   usageOf(accountId) {
-    return this.usage.get(accountId) || null
+    const hit = this.usage.get(accountId)
+    return hit && this.usageFailed.has(accountId) ? { ...hit, stale: true } : hit || null
   }
 
   // Reads the account's usage in a throwaway tab of its context, once at a time. Never starts
@@ -492,7 +493,7 @@ export class Muse {
     const a = this.accounts.get(account.id)
     const had = this.usage.get(account.id)
     const withMeta = (hit, stale) => ({ ...hit, asOf: new Date(hit.at).toISOString(), stale })
-    if (had && Date.now() - had.at < maxAgeMs) return Promise.resolve(withMeta(had, false))
+    if (had && Date.now() - had.at < maxAgeMs) return Promise.resolve(withMeta(had, this.usageFailed.has(account.id)))
     if (!this.started || !a?.contextId) return Promise.resolve(had ? withMeta(had, true) : null)
     if (this.reading.has(account.id)) return this.reading.get(account.id)
     if (Date.now() - (this.usageFailed.get(account.id) || 0) < USAGE_RETRY_MS) return Promise.resolve(had ? withMeta(had, true) : null)
@@ -729,7 +730,11 @@ export class Muse {
       const e = Number(expires?.[name])
       if (Number.isFinite(e) && e > 0 && e <= now) continue
       const at = Number.isFinite(e) && e > now ? e : now + 7 * 86400
-      list.push({ name, value, domain, path: "/", secure, expires: at })
+      // Chromium rejects the entire batch if a __Host- cookie has a Domain attribute.
+      const hostOnly = /^__Host-/i.test(name)
+      if (!secure && (hostOnly || /^__Secure-/i.test(name))) continue
+      const scope = hostOnly ? { url: `${this.site}/` } : { domain }
+      list.push({ name, value, ...scope, path: "/", secure, expires: at })
     }
     if (list.length) {
       await browser.send("Storage.setCookies", {

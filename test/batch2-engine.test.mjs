@@ -4,6 +4,35 @@ import http from "node:http"
 import net from "node:net"
 import { AuthError, GenerationError, Muse, QuotaError } from "../engine/muse.mjs"
 import { createServer } from "../engine/server.mjs"
+import { MuseWebPlugin } from "../index.mjs"
+import { MuseWebConnectorPlugin } from "../connector/index.mjs"
+
+test("usage timestamps and stale readings reach both plugin editions", async () => {
+  const muse = new Muse({})
+  let ready = true
+  muse.state = () => ({ ready })
+  const reading = { at: Date.now(), windows: [{ name: "week", used: 7 }] }
+  muse.usage.set("a1", reading)
+  await withServer({ muse }, async ({ port }) => {
+    for (const factory of [MuseWebPlugin, MuseWebConnectorPlugin]) {
+      const hooks = await factory({}, { engine: `http://127.0.0.1:${port}`, key: "k" })
+      const read = () => hooks.auth.usage(async () => ({ type: "api", key: "a1" }))
+      ready = true
+      reading.at = Date.now()
+      const fresh = await read()
+      assert.equal(fresh.asOf, new Date(reading.at).toISOString())
+      assert.equal(fresh.stale, false)
+      muse.usageFailed.set("a1", Date.now())
+      assert.equal((await read()).stale, true)
+      muse.usageFailed.clear()
+      ready = false
+      assert.equal((await read()).stale, true)
+      ready = true
+      reading.at -= 31 * 60_000
+      assert.equal((await read()).stale, true)
+    }
+  })
+})
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 

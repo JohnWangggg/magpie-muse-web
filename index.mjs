@@ -4,7 +4,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { dataDir, enginePort } from "./engine/paths.mjs"
 import { browserOptions } from "./engine/browser.mjs"
-import { withLoopbackNoProxy } from "./engine/net.mjs"
+import { buildEngineEnv } from "./engine/net.mjs"
 import { VERSION } from "./engine/version.mjs"
 
 const PROVIDER = "muse-web"
@@ -101,15 +101,6 @@ function structured(windows) {
   return windows.filter((item) => {
     return item && typeof item.name === "string" && item.name.trim() !== "" && typeof item.used === "number" && item.used >= 0 && item.used <= 100
   })
-}
-
-export function buildEngineEnv(baseEnv = process.env, { visible = false, parentPid = process.pid } = {}) {
-  const env = withLoopbackNoProxy(baseEnv)
-  if (String(baseEnv.MUSE_WEB_PROXY || "").trim().toLowerCase() !== "direct") env.NODE_USE_ENV_PROXY = "1"
-  else delete env.NODE_USE_ENV_PROXY
-  if (!String(baseEnv.MUSE_WEB_BROWSER || "").trim() && visible) env.MUSE_WEB_BROWSER = "show"
-  env.MUSE_WEB_PARENT_PID = String(parentPid)
-  return env
 }
 
 export const MuseWebPlugin = async (input, options) => {
@@ -382,6 +373,8 @@ export const MuseWebPlugin = async (input, options) => {
           ...(text(body.plan) ? { plan: text(body.plan) } : {}),
           ...(text(body.user) ? { user: text(body.user) } : {}),
           ...(text(body.until) ? { until: text(body.until) } : {}),
+          ...(text(body.asOf) ? { asOf: text(body.asOf) } : {}),
+          ...(typeof body.stale === "boolean" ? { stale: body.stale } : {}),
         }
         const windows = structured(body.windows)
         if (windows.length) return { ...card, windows, signIn: "kept" }

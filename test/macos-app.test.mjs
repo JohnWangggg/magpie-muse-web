@@ -140,9 +140,10 @@ test("macOS refuses to start an unisolated app bundle reached through a symlink"
 })
 
 test("an app bundle is found above Contents/MacOS on any platform", () => {
-  assert.equal(appBundle(CHROME), "/Applications/Google Chrome.app")
-  assert.equal(appBundle("/Users/x/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"), "/Users/x/Applications/Brave Browser.app")
-  assert.equal(appBundle("/usr/bin/chromium"), null)
+  const brave = path.normalize("/Users/x/Applications/Brave Browser.app")
+  assert.equal(appBundle(path.normalize(CHROME)), path.normalize("/Applications/Google Chrome.app"))
+  assert.equal(appBundle(path.join(brave, "Contents", "MacOS", "Brave Browser")), brave)
+  assert.equal(appBundle(path.normalize("/usr/bin/chromium")), null)
   assert.equal(appBundle(""), null)
 })
 

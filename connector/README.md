@@ -32,7 +32,7 @@
 引擎和完整版是同一份代码，从 npm 装固定版本，不追分支：
 
 ```sh
-npm i -g magpie-muse-web@0.8.0    # 换版本时改这个号
+npm i -g magpie-muse-web@0.8.1    # 换版本时改这个号
 muse-web-engine
 ```
 
@@ -116,7 +116,7 @@ A connector edition of [magpie-muse-web](https://github.com/JohnWangggg/magpie-m
 and never spawns a process. Install the engine at a pinned version and run it:
 
 ```sh
-npm i -g magpie-muse-web@0.8.0
+npm i -g magpie-muse-web@0.8.1
 muse-web-engine
 ```
 

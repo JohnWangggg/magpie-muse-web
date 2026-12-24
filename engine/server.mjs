@@ -506,7 +506,7 @@ export function createServer({ muse, logins, store, key, port = 18611, log = () 
         ...(acct.label ? { user: acct.label } : {}),
         ...(expires ? { until: new Date(expires).toISOString() } : {}),
         ...(u?.asOf || u?.at ? { asOf: u.asOf || new Date(u.at).toISOString() } : {}),
-        ...(typeof u?.stale === "boolean" ? { stale: u.stale } : {}),
+        ...(u ? { stale: !!u.stale || !ready || !u.at || Date.now() - u.at >= USAGE_STALE_MS } : {}),
       })
     },
     "POST /v1/shutdown": (req, res) => {

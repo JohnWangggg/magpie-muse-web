@@ -10,7 +10,8 @@ import path from "node:path"
 import test from "node:test"
 
 import { VERSION } from "../engine/version.mjs"
-import { buildEngineEnv, MuseWebPlugin } from "../index.mjs"
+import { buildEngineEnv } from "../engine/net.mjs"
+import { MuseWebPlugin } from "../index.mjs"
 import { MuseWebConnectorPlugin } from "../connector/index.mjs"
 
 function startCaptureServer() {

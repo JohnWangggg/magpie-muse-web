@@ -96,7 +96,7 @@ magpie provider test muse-web          # 发一条真实的小请求，检查整
 如果引擎要和 Magpie 分开运行（在社区市场装 connector 版，或想自己管理引擎进程），用 [`connector/`](connector/README.md)：
 
 ```sh
-npm i -g magpie-muse-web@0.8.0     # 引擎，固定版本；connector 另装
+npm i -g magpie-muse-web@0.8.1     # 引擎，固定版本；connector 另装
 muse-web-engine                    # 启动引擎，默认监听 127.0.0.1:18611
 magpie plugin add magpie-muse-web-connector
 export MUSE_WEB_ENGINE=http://127.0.0.1:18611
@@ -196,6 +196,8 @@ muse.ai 没有公开上下文上限。按 128K 声明，是为了让客户端在
 
 引擎预热后读一次；每次回答结束后最多每 2 分钟读一次；卡片数据超过 30 分钟也会重读。
 账号的虚拟机还在预热时读不到数据，2 分钟后再试。浏览器因闲置关掉后，不会为了读额度把它重新打开，卡片显示上一次的读数。
+
+`/v1/usage` 和两个插件的 `auth.usage` 会保留读数时间 `asOf` 与过期标记 `stale`。缓存过期、读取失败或账号页面闲置时，已有读数标为旧值。通用用量无法推算视频剩余次数。
 
 ## 速度
 
