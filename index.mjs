@@ -99,10 +99,16 @@ export const MuseWebPlugin = async (_input, options) => {
     return existsSync(file) ? readFileSync(file, "utf8").trim() : ""
   }
 
+  // Every request to the local engine closes its connection: Bun's fetch reuses a pooled
+  // keep-alive socket without checking it is alive, so one half-open socket to the engine
+  // hangs every later call (oven-sh/bun#31894) — add an account and the plugin decides the
+  // engine is down and starts another one on the same port. A loopback connection is cheap.
+  const CLOSE = { connection: "close" }
+
   // The running engine's version, or "" when nothing of ours answers.
   async function running() {
     try {
-      const res = await fetch(`${engineOrigin()}/v1/health`, { signal: AbortSignal.timeout(1500) })
+      const res = await fetch(`${engineOrigin()}/v1/health`, { headers: CLOSE, signal: AbortSignal.timeout(1500) })
       const body = res.ok ? await res.json() : null
       return body?.engine === "muse-web" ? String(body.version || "?") : ""
     } catch {
@@ -113,7 +119,7 @@ export const MuseWebPlugin = async (_input, options) => {
   async function retire() {
     await fetch(`${engineOrigin()}/v1/shutdown`, {
       method: "POST",
-      headers: engineHeaders(engineKey(), ""),
+      headers: { ...engineHeaders(engineKey(), ""), ...CLOSE },
       signal: AbortSignal.timeout(CONTROL_TIMEOUT_MS),
     }).catch(() => {})
     const end = Date.now() + 8000
@@ -157,7 +163,7 @@ export const MuseWebPlugin = async (_input, options) => {
   async function control(pathname, method, handle, payload) {
     if (!(await ensureEngine())) return null
     const origin = engineOrigin()
-    const headers = engineHeaders(engineKey(), handle)
+    const headers = { ...engineHeaders(engineKey(), handle), ...CLOSE }
     if (payload !== undefined) headers["content-type"] = "application/json"
     try {
       return await fetch(`${origin}${pathname}`, {
@@ -308,6 +314,7 @@ export const MuseWebPlugin = async (_input, options) => {
             const send = async () => {
               await ensureEngine()
               const headers = new Headers(engineHeaders(engineKey(), handle))
+              headers.set("connection", "close")
               for (const name of ["content-type", "accept", "x-muse-session"]) {
                 const value = incoming.get(name)
                 if (value) headers.set(name, value)

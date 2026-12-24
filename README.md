@@ -96,7 +96,7 @@ magpie provider test muse-web          # 发一条真实的小请求，检查整
 如果引擎要和 Magpie 分开运行（在社区市场装 connector 版，或想自己管理引擎进程），用 [`connector/`](connector/README.md)：
 
 ```sh
-npm i -g magpie-muse-web@0.7.6     # 引擎，固定版本；connector 另装
+npm i -g magpie-muse-web@0.7.7     # 引擎，固定版本；connector 另装
 muse-web-engine                    # 启动引擎，默认监听 127.0.0.1:18611
 magpie plugin add magpie-muse-web-connector
 export MUSE_WEB_ENGINE=http://127.0.0.1:18611
@@ -238,6 +238,7 @@ muse.ai 没有公开上下文上限。按 128K 声明，是为了让客户端在
 | 登录失败：「已登录，但账号没有回答测试消息」 | 会话拿到了但对话不通，常见于虚拟机还在预热，稍后重新登录 |
 | Agent 说它看不到你的文件，或让你自己运行命令 | 模型这次没按工具格式回答，重试或换种说法；日志里会是 `tools=…→text` |
 | 连不上 muse.ai | 检查网络，或用 `MUSE_WEB_PROXY` 指定代理 |
+| 添加账号时报「muse-web 引擎没有启动」，但引擎其实在跑，`engine.log` 里反复出现 `another muse-web engine already serves port` | 0.7.7 起已修复：插件到引擎的 keep-alive 连接在 Bun 里可能卡死，之后每次探测都超时并重复拉起引擎。升级到 0.7.7 并重启 Magpie（退出菜单栏图标再启动）即可 |
 | macOS 上点 Chrome 图标没反应，或只弹出 Magpie 的窗口 | 0.7.4 起已修复：引擎改用带独立 bundle ID 的浏览器副本，不再顶替日常 Chrome 的 app 身份。先确认版本：`magpie plugin update` 升到最新并重启 Magpie；再让引擎跑过一条消息，看 `/v1/health` 的 `browser.isolated` 是否为 `true`（`false` 或没有这个字段说明还在旧版）。`apps/` 里的旧副本会自动清理 |
 
 错误码（响应里的 `error.code`）：
