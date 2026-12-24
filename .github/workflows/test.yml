@@ -6,9 +6,7 @@ on:
 
 jobs:
   test:
-    # Includes time queued for a hosted runner: macOS runners have been queued
-    # for 15+ minutes and got cancelled before the first step; the suite takes ~3 minutes.
-    timeout-minutes: 45
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
