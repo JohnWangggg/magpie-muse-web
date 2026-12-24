@@ -32,7 +32,7 @@
 引擎和完整版是同一份代码，从 npm 装固定版本，不追分支：
 
 ```sh
-npm i -g magpie-muse-web@0.7.7    # 换版本时改这个号
+npm i -g magpie-muse-web@0.8.0    # 换版本时改这个号
 muse-web-engine
 ```
 
@@ -67,7 +67,7 @@ export MUSE_WEB_ENGINE_KEY="$(cat "$HOME/Library/Application Support/muse-web/en
 magpie plugin login muse-web
 ```
 
-也可以在 Magpie 的插件选项里设置 `engine` 和 `key`，它们的优先级高于环境变量。
+也可以在 Magpie 的插件选项里设置 `engine`、`key`（优先级高于环境变量）以及开关 `wait_heartbeat`（首字等待心跳）。如果引擎通过反向代理对外提供 `https://` 访问，需要在引擎侧设置 `MUSE_WEB_ALLOWED_HOSTS` 放行反代域名。
 
 ## 两种登录方式
 
@@ -87,8 +87,8 @@ magpie plugin login muse-web
 - 每个账号在 Magpie 里是一个独立的 auth；Magpie 负责选号、换号、并发和额度卡片。
 - 请求走 `POST /v1/chat/completions`，流式/非流式、工具调用、历史预算、`tool_choice` repair
   都由引擎负责，connector 只做转发。
-- 会话 ID 通过 `x-muse-session` 传给引擎，`x-muse-account` 指定账号，`Authorization` 带 `engine.key`。
-- 引擎返回 401/429/503 时，connector 把响应的 `x-magpie-sign-in` 和 `error.code` / `Retry-After` 原样交给 Magpie。
+- 会话 ID 通过 `x-muse-session`（或回退 `x-magpie-session`）传给引擎，`x-muse-account` 指定账号，`Authorization` 带 `engine.key`，且所有回环请求均带 `Connection: close`。
+- 响应返回时，connector 会去掉 `content-length`、根据状态与错误码写入 `x-magpie-sign-in`（成功标 `kept`，账号过期 401 标 `expired`，`engine_key_invalid` 401 不误标账号过期），并保留 `error.code` / `Retry-After` 给 Magpie。
 
 ## 它不会做什么
 
@@ -103,7 +103,8 @@ magpie plugin login muse-web
 |---|---|
 | `muse-web 引擎没有响应` | 启动 `muse-web-engine`，确认 `MUSE_WEB_ENGINE` 地址和端口 |
 | `引擎地址必须是本机回环` | 非回环的 `MUSE_WEB_ENGINE` 改成了明文 `http://`；换成 `https://` 或改回 `127.0.0.1` |
-| `engine_key_invalid` / 401 | `MUSE_WEB_ENGINE_KEY` 与数据目录里的 `engine.key` 不一致 |
+| `engine_key_invalid` / 401 | `MUSE_WEB_ENGINE_KEY` 与数据目录里的 `engine.key` 不一致（不会把账号标为过期） |
+| `host_not_allowed` / 421 | 远程反代域名未加入引擎的 `MUSE_WEB_ALLOWED_HOSTS` |
 | `account_unknown` / `session_expired` | 账号 ID 过期或引擎里已移除，重新登录 |
 | `account_busy` / `quota_spent` | 引擎返回的 429；Magpie 会换号或等重置 |
 | 所有账号都不可用 | 在引擎里重新登录；引擎日志在数据目录的 `engine.log` |
@@ -115,7 +116,7 @@ A connector edition of [magpie-muse-web](https://github.com/JohnWangggg/magpie-m
 and never spawns a process. Install the engine at a pinned version and run it:
 
 ```sh
-npm i -g magpie-muse-web@0.7.7
+npm i -g magpie-muse-web@0.8.0
 muse-web-engine
 ```
 

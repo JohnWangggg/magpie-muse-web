@@ -28,8 +28,8 @@ muse.ai 没有公开 API。这个插件自带一个本机引擎，用一个无�
 ## 安装
 
 ```sh
-magpie plugin add magpie-muse-web       # npm 包名；如果 npm 上还没有，用下面这行
-magpie plugin add github:JohnWangggg/magpie-muse-web
+magpie plugin add magpie-muse-web       # npm 包名
+magpie plugin add github:JohnWangggg/magpie-muse-web   # 或直接从 GitHub 安装
 magpie plugin login muse-web
 ```
 
@@ -96,7 +96,7 @@ magpie provider test muse-web          # 发一条真实的小请求，检查整
 如果引擎要和 Magpie 分开运行（在社区市场装 connector 版，或想自己管理引擎进程），用 [`connector/`](connector/README.md)：
 
 ```sh
-npm i -g magpie-muse-web@0.7.7     # 引擎，固定版本；connector 另装
+npm i -g magpie-muse-web@0.8.0     # 引擎，固定版本；connector 另装
 muse-web-engine                    # 启动引擎，默认监听 127.0.0.1:18611
 magpie plugin add magpie-muse-web-connector
 export MUSE_WEB_ENGINE=http://127.0.0.1:18611
@@ -221,7 +221,11 @@ muse.ai 没有公开上下文上限。按 128K 声明，是为了让客户端在
 | `MUSE_WEB_HOME` | 数据目录 | 见上表 |
 | `MUSE_WEB_ENGINE` | 改用自己运行的引擎地址，插件不再自己启动引擎；非回环地址必须 `https://` | 插件自带 |
 | `MUSE_WEB_ENGINE_KEY` | 外部引擎的 `engine.key`；配合 `MUSE_WEB_ENGINE` 使用 | 读数据目录的 `engine.key` |
+| `MUSE_WEB_ALLOWED_HOSTS` | 额外允许的 `Host` 域名（逗号分隔，反代远程访问引擎时设置） | 仅允许本机回环（`127.0.0.0/8`、`localhost`、`::1`） |
+| `MUSE_WEB_WAIT_HEARTBEAT` | 设为 `1` 时在等待首字期间发送轻量 `reasoning_content` 心跳 | 关闭 |
 | `MUSE_WEB_SITE` | 改用别的 muse.ai 兼容站点（测试/镜像） | `https://muse.ai` |
+
+在 Magpie 的插件选项里也可以直接切换开关：`wait_heartbeat`（首字等待心跳，等同于单次请求带 `x-muse-wait-heartbeat: 1`）和 `visible_browser`（未显式设置 `MUSE_WEB_BROWSER` 时以可见窗口启动浏览器）。
 
 ## 排查问题
 
@@ -254,10 +258,13 @@ muse.ai 没有公开上下文上限。按 128K 声明，是为了让客户端在
 | `send_failed` | 503 | 消息没有发出去 | 重试 |
 | `stream_interrupted` | SSE | 流式回答中途失败 | 重试该轮 |
 | `tool_call_not_parsed` | 422 | required/指定工具没有被调用 | 重试或换模型 |
+| `unsupported_parameter` | 400 | 传入了 `n != 1` 或结构化 `response_format` | 改为 `n=1` 或改用提示词 / `tool_calls` |
+| `host_not_allowed` | 421 | 请求的 `Host` 不是本机回环且不在白名单 | 远程反代时设置 `MUSE_WEB_ALLOWED_HOSTS` |
 
 ## 不支持
 
 - 把图片、文件传给 muse.ai，以及单独的生图、生视频接口。聊天页自己生成的图片和视频会以链接附在回复文字后面。
+- `n != 1` 多候选生成与结构化 `response_format`（`json_object` / `json_schema`）：引擎会直接返回 `400 unsupported_parameter`。
 - 用 Firefox 登录：进度页可以开在默认的 Firefox 里，登录窗口不行。
 - 账号密码登录：只支持在浏览器窗口里登录。
 - Responses、Messages 接口：引擎只提供 Chat Completions，Agent 的其他接口由 Magpie 转换。
@@ -272,7 +279,7 @@ npm test    # 插件契约 + 引擎测试；引擎测试用真实无头 Chrome �
 
 ```sh
 docker build -t magpie-muse-web-linux-test test/linux
-docker run --rm -v "$PWD:/plugin:ro" -w /plugin magpie-muse-web-linux-test node --test contract.test.mjs "test/*.test.mjs"
+docker run --rm -v "$PWD:/plugin:ro" -w /plugin magpie-muse-web-linux-test npm test
 ```
 
 代码结构：
@@ -308,8 +315,7 @@ Tool calls are supported through the prompt: the model writes them in `tool_call
 which come back as standard `tool_calls`; `tool_choice: required` gets one repair turn.
 Long histories are trimmed to roughly 400K characters / 80 turns with an explicit omission note.
 Errors carry `error.code` and 429/503 responses carry `Retry-After`. Install with
-`magpie plugin add magpie-muse-web` (or `github:JohnWangggg/magpie-muse-web` if npm is not
-published yet), then `magpie plugin login muse-web`.
+`magpie plugin add magpie-muse-web` (or `github:JohnWangggg/magpie-muse-web`), then `magpie plugin login muse-web`.
 Sign-in opens two windows: the system browser shows a local progress page, and a separate
 Chrome, Edge, Chromium or Brave window is where you actually sign in. Firefox cannot be that window.
 Needs one of those browsers. Text only. MIT licensed. For the Meta Muse Code API instead of the

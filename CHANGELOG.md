@@ -1,5 +1,15 @@
 # 更新记录
 
+## 0.8.0 · 2026-12-24
+
+- 修复：根治多对话串台（[#20](https://github.com/JohnWangggg/magpie-muse-web/issues/20)）——为 `Muse` 增加账号级异步互斥锁（解耦自 `accounts` 表），为会话增加 SHA-256 历史前缀指纹（编辑/分叉历史、子对话复用 `sessionID` 或账号 `A→B→A` 切换时自动开新对话），`router.push` 切换旧对话时确认气泡 DOM 已真实切换，客户端 Abort 时主动停止生成并清理 thread 映射，`reset` 分支同步清理旧映射。
+- 修复：工具调用解析与流式稳定性——引入字符串感知平衡 JSON 扫描器，修复参数包含嵌套三反引号（如 `write_file` 写代码块）导致截断、以及多个无围栏 `tool_call` 块与尾随正文丢失（修复并完善 [#21](https://github.com/JohnWangggg/magpie-muse-web/pull/21) 的流式一致性和 `cursor` 边界）；修复 `settle()` 前端重排导致尾部扣留文本丢失；剥离代码块外的 `[[hatch_widget:...]]` / `<message_break/>` 而不破坏工具参数内容；历史 `callsAsText()` 截断保合法 JSON；`buildPrompt()` 预留工具说明预算、整轮裁剪不拆散 `tool_call`/`tool_result`、保留中途 `system` 消息且不再砍掉最新用户提问。
+- 修复：安全与网络边界——移除 Chrome `--remote-allow-origins=*`（封堵本机 CDP 跨站窃取 Cookie 风险）和反向的 `--proxy-bypass-list=<-loopback>`；为引擎与子进程自动注入回环 `NO_PROXY`/`no_proxy`（包含 `[::1]`，采纳并完善 [#19](https://github.com/JohnWangggg/magpie-muse-web/pull/19)）；新增 `Host` 头防 DNS rebinding 校验（支持 `127.0.0.0/8` 与 `MUSE_WEB_ALLOWED_HOSTS` 反代白名单）以及 `POST /v1/login` 浏览器可执行路径白名单。
+- 修复：页面/进程与存储可靠性——系统状态正则排除对话气泡正文，避免聊天内容误触发 `413` 或假死；死页检测 `page.closed` 快失败；`stopBrowser()` 支持 `SIGTERM → SIGKILL` 限时升级；Windows 跳过 `SingletonLock` 清理防误删活跃配置；`CDP` 同步异常与关闭清理所有挂起请求；`accounts.json` 损坏自动备份恢复，引入账号 `generation` 代次防旧刷新覆盖重登 Cookie（含已验证邮箱认回 handle 与 Cookie 删除语义修复）；`keepAlive()` 保留 401/二次轮询中的 Cookie 轮换。
+- 修复：Connector 与插件层对齐——`connector/index.mjs` 补齐 `Connection: close`（`oven-sh/bun#31894`）、`x-magpie-sign-in` / `content-length` 处理及远程登录 URL（含子路径）改写；插件与 Connector 均区分 `401 engine_key_invalid`（不再误标账号过期）、支持 `Request` 实例与 `x-magpie-session` 回退、透传 `/v1/login` 错误信息、限制连续断连轮询次数；修复 `current()` 预发布版本解析与 `ensureEngine({ force: true })` 竞态；CI 改为执行 `npm test`。
+- 新增：Magpie `auth.options` 开关——插件声明 `wait_heartbeat`（首字等待 `reasoning_content` 心跳，亦可通过 `MUSE_WEB_WAIT_HEARTBEAT=1` 开启）与 `visible_browser`（完整版可见窗口模式）；流式开启后每 15s 发送 SSE `: keep-alive` 保活帧且首字前保留真实 HTTP 状态码；显式拒绝 `n != 1` 与结构化 `response_format`（`400 unsupported_parameter`）；单账号续期 single-flight 去重；`/v1/usage` 增加 `asOf`/`stale`；`POLL_JS` 轮询频率降至 120ms；无歧义下划线/连字符工具名自动纠偏与 `>20` 工具集描述瘦身。
+- 版本：connector 同步升为 `0.2.0`，安装示例里的引擎版本号升到 `0.8.0`。
+
 ## 0.7.7 · 2026-12-24
 
 - 修复：添加第二个账号时报「muse-web 引擎没有启动」，但引擎其实一直在服务——插件到本机引擎的请求复用了 Bun 的 keep-alive 连接池，连接半开时后续请求全部超时（[oven-sh/bun#31894](https://github.com/oven-sh/bun/issues/31894)），插件于是每隔 20 秒新起一个引擎、发现端口被占又退出，登录回调一直停在「没有启动」。现在插件对引擎的请求（探测、登录、用量、聊天）都带 `Connection: close`，每次用新的回环连接。
